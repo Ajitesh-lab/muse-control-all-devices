@@ -2,46 +2,43 @@ import SwiftUI
 
 @main struct SkydiveMacApp: App {
     @NSApplicationDelegateAdaptor(MacDelegate.self) private var delegate
-    @State private var session = MacSession()
 
     var body: some Scene {
-        Window(MacCatalog.displayName, id: "main") {
-            MacHome(session: session)
-                .onAppear { delegate.session = session }
-        }
-        .windowResizability(.contentSize)
-        .windowStyle(.hiddenTitleBar)
-        .commands { CommandGroup(replacing: .newItem) {} }
-
         MenuBarExtra {
-            MacMenu(session: session)
+            MacMenu(session: delegate.session, show: delegate.show)
         } label: {
-            Image(systemName: session.active ? "cursorarrow.rays" : "cursorarrow")
-                .accessibilityLabel(session.active ? "Skydive: Muse can use this Mac" : "Skydive: off")
+            Image(systemName: delegate.session.active ? "cursorarrow.rays" : "cursorarrow")
+                .accessibilityLabel(delegate.session.active ? "Skydive: Muse can use this Mac" : "Skydive: off")
         }
     }
 }
 
 @MainActor final class MacDelegate: NSObject, NSApplicationDelegate {
-    var session: MacSession?
-    /// The menu bar item keeps running, so closing the window does not end a session by surprise.
+    let session = MacSession()
+    private lazy var panel = MacPanel(session: session)
+
+    func show() { panel.show() }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        session.stepAside = { [weak self] in self?.panel.stepAside($0) ?? false }
+        show()
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { show(); return false }
+    /// The menu bar item keeps running, so hiding the panel does not end a session by surprise.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    func applicationWillTerminate(_ notification: Notification) { session?.stop() }
+    func applicationWillTerminate(_ notification: Notification) { session.stop() }
 }
 
 private struct MacMenu: View {
     let session: MacSession
-    @Environment(\.openWindow) private var openWindow
+    let show: () -> Void
 
     var body: some View {
         Text(session.active ? (session.link.state == .ready ? "Muse can use this Mac" : "Connecting to Muse…") : "Muse cannot use this Mac")
         if session.active { Button("Stop (\(MacStopKey.label))") { session.stop() } }
         Divider()
-        // Starting happens in the window, where the user sees what they agree to.
-        Button(session.active ? "Show Skydive" : "Open Skydive to Start…") {
-            openWindow(id: "main")
-            NSApplication.shared.activate()
-        }
+        // Starting happens in the panel, where the user sees what they agree to.
+        Button(session.active ? "Show Skydive" : "Open Skydive to Start…", action: show)
         Button("Quit Skydive") { NSApplication.shared.terminate(nil) }
     }
 }

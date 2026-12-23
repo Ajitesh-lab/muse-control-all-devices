@@ -37,6 +37,10 @@ enum MacEvent: Equatable, Sendable {
     func isKeyboardElsewhere(_ front: MacFront) -> Bool
     /// Whether a menu of the app in front is open and takes the keys.
     func isMenuOpen(_ front: MacFront) -> Bool
+    /// The buttons, links and fields in view, by the names macOS knows them by.
+    func controls(_ front: MacFront) -> [MacElement]
+    /// Moves Skydive's own panel away from a point. True when it had to move.
+    func makeRoom(at point: CGPoint) -> Bool
     /// The names in the menu bar and their places. Read from the picture, they often run together.
     func menus(_ front: MacFront) -> [MuseText]
     /// The button Return would press in the current dialog.
@@ -55,9 +59,9 @@ enum MacEvent: Equatable, Sendable {
 @MainActor final class MacPilot {
     struct Timing {
         /// How long to wait for a change before deciding that nothing moved.
-        var settleDelay = 0.35
+        var settleDelay = 0.25
         var settleLimit = 1.6
-        var poll = 0.06
+        var poll = 0.03
         var pause = 0.03
         var typingPause = 0.012
         /// How long a step waits for its text to appear.
@@ -208,7 +212,7 @@ enum MacEvent: Equatable, Sendable {
         func has(_ value: String) -> Bool { MuseGuard.words(value).joined(separator: " ").contains(wanted) }
         let deadline = Date().addingTimeInterval(timing.patience)
         while true {
-            if let (view, texts) = try? await read(), texts.contains(where: { has($0.text) }) || view.front.titles.contains(where: has) { return }
+            if let (view, texts, controls) = try? await read(), texts.contains(where: { has($0.text) }) || controls.contains(where: { has($0.label) }) || view.front.titles.contains(where: has) { return }
             try requireReady()
             guard Date() < deadline else { throw MuseFailure("\"\(text.prefix(60))\" is not on the screen.") }
             try await Task.sleep(for: .seconds(timing.poll * 3))
@@ -217,17 +221,20 @@ enum MacEvent: Equatable, Sendable {
 
     private func click(_ target: MuseTarget, _ button: MacButton, confirmed: Bool, patient: Bool) async throws {
         if patient, case let .label(label, index) = target { try await waitFor(label, index: index) }
-        let (view, texts) = try await readForInput()
-        let point: CGPoint
+        let (view, texts, controls) = try await readForInput()
+        var point: CGPoint
         var asked: String?
         switch target {
         case let .label(label, index):
             asked = label
-            point = Self.aim(label, in: try MuseLabel.find(label, index: index, in: texts))
+            point = try MacTargets.find(label, index: index, texts: texts, controls: controls, space: view.space)
         case .point(let position):
             guard let fraction = view.space.fraction(position) else { throw MuseFailure("That point is outside the screen.") }
             point = fraction
+            // A small icon is easily missed by a few points.
+            if device.element(at: point).map({ MacTargets.isControl($0.role) }) != true { point = MacTargets.nearest(point, controls, space: view.space) ?? point }
         }
+        if device.makeRoom(at: point) { try await Task.sleep(for: .seconds(timing.poll * 4)) }
         func check() throws -> MacElement? {
             try requireUnchanged(view.front)
             guard device.owns(point, view.front) else {
@@ -250,14 +257,6 @@ enum MacEvent: Equatable, Sendable {
         try device.post(.click(point, button))
     }
 
-    /// Neighbours such as tabs are often read as one line, so its middle may belong to something else.
-    static func aim(_ label: String, in item: MuseText) -> CGPoint {
-        guard !item.text.isEmpty, let range = item.text.range(of: label.trimmingCharacters(in: .whitespaces), options: [.caseInsensitive, .diacriticInsensitive]),
-              !range.isEmpty else { return item.center }
-        let start = item.text.distance(from: item.text.startIndex, to: range.lowerBound), length = item.text.distance(from: range.lowerBound, to: range.upperBound)
-        return CGPoint(x: item.box.minX + item.box.width * (Double(start) + Double(length) / 2) / Double(item.text.count), y: item.box.midY)
-    }
-
     /// Swaps what was read in the menu bar for the exact names. The clock and icons on the right stay.
     static func merge(_ texts: [MuseText], menus: [MuseText]) -> [MuseText] {
         guard let bar = menus.map(\.box).reduce(nil, { (all: CGRect?, box) in all?.union(box) ?? box }) else { return texts }
@@ -268,14 +267,14 @@ enum MacEvent: Equatable, Sendable {
     private func waitFor(_ label: String, index: Int?) async throws {
         let deadline = Date().addingTimeInterval(timing.patience)
         while Date() < deadline {
-            if let (_, texts) = try? await read(), (try? MuseLabel.find(label, index: index, in: texts)) != nil { return }
+            if let (view, texts, controls) = try? await read(), (try? MacTargets.find(label, index: index, texts: texts, controls: controls, space: view.space)) != nil { return }
             try requireReady()
             try await Task.sleep(for: .seconds(timing.poll * 3))
         }
     }
 
     private func press(_ combo: MacCombo, times: Int, confirmed: Bool) async throws {
-        let (view, _) = try await readForInput()
+        let (view, _, _) = try await readForInput()
         if !combo.modifiers.contains(.command) { try await waitForFocus() }
         noteInput(view)
         for index in 0..<times {
@@ -298,7 +297,7 @@ enum MacEvent: Equatable, Sendable {
     }
 
     private func scroll(_ direction: MuseDirection, at position: CGPoint?, pages: Double) async throws {
-        let (view, _) = try await readForInput()
+        let (view, _, _) = try await readForInput()
         guard let point = position.map({ view.space.fraction($0) }) ?? device.center(view.front) else {
             throw MuseFailure("There is no window to scroll at that point.")
         }
@@ -316,7 +315,7 @@ enum MacEvent: Equatable, Sendable {
                 progress = "The field was clicked, but nothing was typed. "
                 try await settle(since: Date())
             }
-            let (view, _) = try await readForInput()
+            let (view, _, _) = try await readForInput()
             try requireKeyboard(view.front)
             try await waitForFocus()
             // Decide about Return before typing, so a refusal leaves the field untouched.
@@ -450,11 +449,11 @@ enum MacEvent: Equatable, Sendable {
         guard now.bundle != Self.ownBundle else { throw MuseFailure("Skydive is in front. Use mac.open first.") }
     }
 
-    private func readForInput() async throws -> (View, [MuseText]) {
-        let (view, texts) = try await read()
+    private func readForInput() async throws -> (View, [MuseText], [MacElement]) {
+        let (view, texts, controls) = try await read()
         try requireUnchanged(view.front)
         seen = view.front.pid
-        return (view, texts)
+        return (view, texts, controls)
     }
 
     // MARK: - Screen
@@ -498,14 +497,17 @@ enum MacEvent: Equatable, Sendable {
         }
     }
 
-    private func read(_ view: View? = nil) async throws -> (View, [MuseText]) {
+    private func read(_ view: View? = nil) async throws -> (View, [MuseText], [MacElement]) {
         let view = if let view { view } else { try await look() }
         let reader = reader, frame = view.frame
         let texts = try await limited { try await reader.texts(in: frame) }
-        guard !MacGuard.isPrivate(texts, view.front) else {
+        var controls = device.controls(view.front)
+        // The page may have changed meanwhile. What it says now has not been checked.
+        if device.front() != view.front { controls = [] }
+        guard !MacGuard.isPrivate(texts + controls.map { MuseText(text: $0.label, box: .zero) }, view.front) else {
             throw Private(reason: MuseFailure("This screen asks for or shows a password, card or key. The user has to do this part."))
         }
-        return (view, Self.merge(texts, menus: device.menus(view.front)))
+        return (view, Self.merge(texts, menus: device.menus(view.front)), controls)
     }
 
     private func noteInput(_ view: View) { before = MuseScreen.fingerprint(view.frame.image) }
@@ -559,8 +561,8 @@ enum MacEvent: Equatable, Sendable {
     }
 
     private func describe(_ given: View? = nil, settled: Bool?, image: Bool) async throws -> [String: Any] {
-        let view: View, texts: [MuseText]
-        do { (view, texts) = try await read(given) }
+        let view: View, texts: [MuseText], controls: [MacElement]
+        do { (view, texts, controls) = try await read(given) }
         catch let hidden as Private {
             seen = device.front()?.pid
             var payload = Self.hidden(hidden)
@@ -575,6 +577,8 @@ enum MacEvent: Equatable, Sendable {
                                       "window": String((view.front.titles.first ?? "").prefix(150)),
                                       "texts": items.map { $0.payload(in: space) }]
         if view.front.bundle == Self.ownBundle { payload["in_skydive"] = true }
+        let extra = MacTargets.payload(controls, beside: texts, in: space)
+        if !extra.isEmpty { payload["controls"] = extra }
         if items.count < texts.count { payload["texts_cut"] = true }
         if let settled { payload["settled"] = settled; payload["done"] = true }
         if image {

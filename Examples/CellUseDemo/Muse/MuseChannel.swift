@@ -12,6 +12,8 @@ struct MuseProfile {
     let guide: String
     /// The command that reads the screen, named when a result was too large to send.
     let screenCommand: String
+    /// What the hardware is, in plain ASCII. The display name when empty.
+    var modelName = ""
 }
 
 /// One encrypted connection to the user's Muse computer.
@@ -41,7 +43,8 @@ struct MuseProfile {
     func close() {
         ping?.cancel(); ping = nil
         socket?.cancel(with: .normalClosure, reason: nil)
-        socket = nil; transport = nil
+        socket = nil; transport = nil; registered = false
+        waiting.keys.forEach { finish($0, false) }
     }
 
     func run() async -> Outcome {
@@ -77,7 +80,8 @@ struct MuseProfile {
         do {
             while !Task.isCancelled {
                 let raw = try await receive(task)
-                guard let frame = try transport?.decryptFrame(raw), frame.streamId == stream else { continue }
+                guard let frame = try transport?.decryptFrame(raw) else { continue }
+                if frame.streamId != stream { answer(frame); continue }
                 if let outcome = try handle(frame, ready: watchdog.cancel) { return outcome }
             }
             return .closed("stopped")
@@ -103,7 +107,7 @@ struct MuseProfile {
         try await send(["type": "req", "id": registration, "method": "link.register", "params": [
             "node_id": record.node_id, "display_name": profile.displayName,
             "platform": "linux", "version": "1.0.0", "device_family": "gadget",
-            "model_id": profile.modelID, "metadata": ["model_name": profile.displayName],
+            "model_id": profile.modelID, "metadata": ["model_name": profile.modelName.isEmpty ? profile.displayName : profile.modelName],
             "is_wakeup_supported": false, "commands_v2": profile.commands(),
         ] as [String: Any]])
     }
@@ -137,6 +141,7 @@ struct MuseProfile {
         for message in try decoder.feed(bytes) {
             if message["id"] as? String == registration, message["method"] == nil {
                 guard message["error"] == nil, message["ok"] as? Bool != false else { return .refused }
+                registered = true
                 ready(); onReady()
             } else if let event = message["event"] as? String, ["link.unpaired", "node.unpaired"].contains(event) {
                 return .unlinked
@@ -165,19 +170,52 @@ struct MuseProfile {
         }
     }
 
-    private func send(_ message: [String: Any]) async throws {
-        guard let socket, let transport else { throw MuseNoiseError.protocolError("not connected") }
-        let body = try MuseControlFraming.encode(message)
-        guard body.count <= MuseControlFraming.maxControlMessageBytes else { throw MuseNoiseError.payloadTooLarge(body.count) }
-        let frames = try transport.encryptBodyChunk(streamId: stream, data: body, service: .gadget, endBody: false)
-        // Encrypted frames carry a counter, so another message must not slip in between.
+    /// Posts a message in the user's own Muse chat, as if they had written it. True once Muse has accepted it.
+    func say(_ message: String) async -> Bool {
+        guard registered, let socket, let transport,
+              let body = try? JSONSerialization.data(withJSONObject: ["message": message, "output_modality": "text", "device_id": record.node_id]),
+              let request = try? transport.encryptHttpRequest(method: "POST", path: "/chat/stream", body: body, headers: [
+                  MuseHeader(key: "Content-Type", value: "application/json"), MuseHeader(key: "x-request-id", value: UUID().uuidString.lowercased()),
+                  MuseHeader(key: "x-app-id", value: "musegadget"),
+              ]) else { return false }
+        return await withCheckedContinuation { continuation in
+            waiting[request.streamId] = continuation
+            Task { @MainActor in
+                do { try await transmit(request.frames, over: socket).value } catch { finish(request.streamId, false) }
+                try? await Task.sleep(for: .seconds(20))
+                finish(request.streamId, false)
+            }
+        }
+    }
+    private var waiting: [Int64: CheckedContinuation<Bool, Never>] = [:]
+    private var registered = false
+
+    private func answer(_ frame: MuseServiceFrame) {
+        switch frame.payload {
+        case .response(let reply): finish(frame.streamId, (200..<300).contains(reply.status))
+        case .reset: finish(frame.streamId, false)
+        default: break
+        }
+    }
+    private func finish(_ stream: Int64, _ accepted: Bool) { waiting.removeValue(forKey: stream)?.resume(returning: accepted) }
+
+    /// Encrypted frames carry a counter, so another message must not slip in between.
+    private func transmit(_ frames: [Data], over socket: URLSessionWebSocketTask) -> Task<Void, any Error> {
         let previous = sending
         let work = Task { @MainActor in
             try? await previous?.value
             for frame in frames { try await socket.send(.data(frame)) }
         }
         sending = work
-        try await work.value
+        return work
+    }
+
+    private func send(_ message: [String: Any]) async throws {
+        guard let socket, let transport else { throw MuseNoiseError.protocolError("not connected") }
+        let body = try MuseControlFraming.encode(message)
+        guard body.count <= MuseControlFraming.maxControlMessageBytes else { throw MuseNoiseError.payloadTooLarge(body.count) }
+        let frames = try transport.encryptBodyChunk(streamId: stream, data: body, service: .gadget, endBody: false)
+        try await transmit(frames, over: socket).value
     }
     private var sending: Task<Void, any Error>?
 

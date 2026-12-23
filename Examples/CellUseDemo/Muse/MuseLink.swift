@@ -52,6 +52,9 @@ import UIKit
         linked = false
     }
 
+    /// Posts a message in the user's own Muse chat. Only for something they chose to send.
+    func say(_ message: String) async -> Bool { await channel?.say(message) ?? false }
+
     func connect() {
         guard loop == nil, linked else { return }
         loop = Task { [weak self] in await self?.keepConnected() }

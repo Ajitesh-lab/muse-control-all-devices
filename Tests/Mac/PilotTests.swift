@@ -25,6 +25,9 @@ let ownBundle = Bundle.main.bundleIdentifier ?? "com.skydive.mac"
     func isMenuOpen(_ front: MacFront) -> Bool { menuOpen }
     var keyboardElsewhere = false
     func isKeyboardElsewhere(_ front: MacFront) -> Bool { keyboardElsewhere }
+    var controlList = [MacElement](), room = [CGPoint]()
+    func controls(_ front: MacFront) -> [MacElement] { controlList }
+    func makeRoom(at point: CGPoint) -> Bool { room.append(point); return false }
     var menuTitles = [MuseText]()
     func menus(_ front: MacFront) -> [MuseText] { menuTitles }
     func capture(_ front: MacFront) async throws -> CGImage {
@@ -88,7 +91,7 @@ let ownBundle = Bundle.main.bundleIdentifier ?? "com.skydive.mac"
     expect(isReady, "macOS can read text at all")
     do { // Reading
         let (device, pilot) = fresh()
-        let reply = await pilot.perform("mac.screen", [:]), body = payload(reply)
+        let reply = await pilot.perform("mac.screen", ["include_image": true]), body = payload(reply)
         let texts = body["texts"] as? [[Any]] ?? []
         expect(texts.contains { $0[0] as? String == "General" && abs(($0[1] as? Int ?? 0) - 256) < 12 && abs(($0[2] as? Int ?? 0) - 216) < 12 }, "text position: \(texts)")
         let jpeg = (body["data_base64"] as? String).flatMap { Data(base64Encoded: $0) }
@@ -254,10 +257,30 @@ let ownBundle = Bundle.main.bundleIdentifier ?? "com.skydive.mac"
         expect(error(await pilot.perform("mac.click", ["x": 706, "y": 360])).hasPrefix("needs_confirmation"), "Send within a line, by position")
         expect(ok(await pilot.perform("mac.click", ["label": "Attach file"])), "its harmless neighbour")
     }
+    do { // Buttons and fields as macOS knows them
+        func item(_ role: String, _ label: String, _ x: Double, _ y: Double) -> MacElement { MacElement(role: role, label: label, frame: CGRect(x: x - 0.01, y: y - 0.01, width: 0.02, height: 0.02)) }
+        let (device, pilot) = fresh()
+        device.labels = [("Settings", 0.5, 0.2), ("General", 0.2, 0.3)]
+        device.controlList = [item("AXButton", "Settings", 0.9, 0.1), item("AXButton", "Reload this page", 0.1, 0.1), item("AXLink", "General", 0.2, 0.3), item("AXTextField", "Search", 0.4, 0.1)]
+        let body = payload(await pilot.perform("mac.screen", [:]))
+        expect(body["data_base64"] == nil, "no picture unless asked")
+        expectEqual((body["controls"] as? [[Any]])?.compactMap { $0[0] as? String }, ["Settings", "Reload this page", "Search"], "what the texts do not show")
+        expectEqual((body["controls"] as? [[Any]])?.last.map { "\($0)" }, #"["Search", "field", 512, 72]"#, "name, kind and place")
+        expect(ok(await pilot.perform("mac.click", ["label": "settings"])), "the button, not the heading")
+        expect(ok(await pilot.perform("mac.click", ["label": "reload"])), "an icon by part of its name")
+        expect(ok(await pilot.perform("mac.click", ["x": 134, "y": 60])), "a near miss")
+        expect(ok(await pilot.perform("mac.click", ["x": 700, "y": 500])), "an empty place")
+        expectEqual(device.log, ["left 0.9 0.1", "left 0.1 0.1", "left 0.1 0.1", "left 0.5 0.7"], "all land where they were meant to")
+        expect(device.room.count == 4, "Skydive's own panel steps aside")
+        device.controlList += [item("AXButton", "Settings", 0.7, 0.5)]
+        expect(error(await pilot.perform("mac.click", ["label": "Settings"])).contains("0 at 1152,72"), "says where the choices are")
+        device.controlList = [item("AXTextField", "Enter your password", 0.5, 0.5)]
+        expect(payload(await pilot.perform("mac.screen", [:]))["private_screen"] as? Bool == true, "a password field by its name")
+    }
     do { // Words that are read as one line
         let line = MuseText(text: "Home Files Settings", box: CGRect(x: 0.1, y: 0.2, width: 0.4, height: 0.02))
-        expect(abs(MacPilot.aim("home", in: line).x - 0.142) < 0.01 && abs(MacPilot.aim("Settings", in: line).x - 0.416) < 0.01, "aims at the words, not at the middle of the line")
-        expectEqual(MacPilot.aim("Home, Files", in: line), line.center, "falls back to the middle")
+        expect(abs(MacTargets.aim("home", in: line).x - 0.142) < 0.01 && abs(MacTargets.aim("Settings", in: line).x - 0.416) < 0.01, "aims at the words, not at the middle of the line")
+        expectEqual(MacTargets.aim("Home, Files", in: line), line.center, "falls back to the middle")
         let (device, pilot) = fresh()
         device.labels = [("Notes File Edit", 0.1, 0.014), ("12:45", 0.95, 0.014), ("General", 0.2, 0.3)]
         device.menuTitles = [("Notes", 0.03), ("File", 0.3), ("Edit", 0.4)].map { MuseText(text: $0.0, box: CGRect(x: $0.1 - 0.02, y: 0, width: 0.04, height: 0.028)) }

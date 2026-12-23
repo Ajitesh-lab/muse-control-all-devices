@@ -96,6 +96,35 @@ import ApplicationServices
         return bar?.isEmpty == true && next == queue.count ? "about:blank" : nil
     }
 
+    private static let named: Set<String> = actionable.subtracting(["AXCell", "AXRow", "AXMenuBarItem"]).union(["AXDisclosureTriangle", "AXSlider", "AXIncrementor"])
+
+    /// Every button, link and field that shows in the window that is used, and in its open menus. A huge page is cut short rather than waited for.
+    static func controls(_ pid: pid_t, within area: CGRect) -> [Hit] {
+        let names = [kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute, kAXTitleAttribute, kAXDescriptionAttribute] as CFArray
+        let menu = child(app(pid), kAXMenuBarAttribute).flatMap { (value($0, kAXSelectedChildrenAttribute) as? [AXUIElement])?.first }
+        var queue = [menu, child(app(pid), kAXFocusedWindowAttribute)].compactMap { $0 }, next = 0, found = [Hit]()
+        let deadline = Date().addingTimeInterval(0.15)
+        while next < queue.count, next < 4000, found.count < 300, Date() < deadline {
+            let element = queue[next]
+            next += 1
+            var result: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(element, names, [], &result) == .success, let values = result as? [AnyObject], values.count == 6 else { continue }
+            let role = values[0] as? String ?? ""
+            var origin = CGPoint.zero, size = CGSize.zero
+            if CFGetTypeID(values[1]) == AXValueGetTypeID() { AXValueGetValue(values[1] as! AXValue, .cgPoint, &origin) }
+            if CFGetTypeID(values[2]) == AXValueGetTypeID() { AXValueGetValue(values[2] as! AXValue, .cgSize, &size) }
+            let place = CGRect(origin: origin, size: size)
+            // Whatever is scrolled out of sight is skipped with everything in it.
+            if size.width > 1, size.height > 1, !place.intersects(area) { continue }
+            queue += values[3] as? [AXUIElement] ?? []
+            guard named.contains(role), size.width > 3, size.height > 3, area.contains(CGPoint(x: place.midX, y: place.midY)) else { continue }
+            let short = [values[4], values[5]].compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+            let name = short ?? label(element, role: role)
+            if !name.isEmpty { found.append(Hit(pid: pid, role: role, label: name, frame: place)) }
+        }
+        return found
+    }
+
     /// Without the Apple menu, which is off limits.
     static func menus(_ pid: pid_t) -> [(title: String, frame: CGRect)] {
         guard let bar = child(app(pid), kAXMenuBarAttribute) else { return [] }

@@ -57,7 +57,7 @@ enum MacRequest: Equatable, Sendable {
         let confirmed = MuseRequest.flag(params["confirmed"]) ?? false
         switch command {
         case "device.health": return .health
-        case "mac.screen": return .screen(image: MuseRequest.flag(params["include_image"]) ?? true)
+        case "mac.screen": return .screen(image: MuseRequest.flag(params["include_image"]) ?? false)
         case "mac.open": return try open(params)
         case "mac.click":
             guard let target = try MuseRequest.target(params) else { throw MuseFailure("Give a label, or both x and y.") }

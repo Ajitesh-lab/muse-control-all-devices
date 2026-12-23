@@ -8,6 +8,8 @@ import ScreenCaptureKit
         let id: UInt32, pid: pid_t, owner: String, layer: Int, frame: CGRect, title: String
     }
 
+    /// Moves Skydive's own panel off a point Muse is about to use. True when it had to move.
+    var stepAside: ((CGPoint) -> Bool)?
     /// Set to false the moment the user stops.
     var isActive = true
     private var woken = [pid_t: [String]]()
@@ -128,6 +130,8 @@ import ScreenCaptureKit
         return !id.hasPrefix("com.apple.WebKit.") && id != "com.apple.appkit.xpc.openAndSavePanelService"
     }
 
+    func makeRoom(at point: CGPoint) -> Bool { stepAside?(place(point)) ?? false }
+
     func element(at point: CGPoint) -> MacElement? {
         MacAccess.hit(place(point)).map { hit in
             MacElement(role: hit.role, label: hit.label,
@@ -148,6 +152,13 @@ import ScreenCaptureKit
         return Self.windows().contains {
             guard $0.pid == front.pid, $0.layer == Int(CGWindowLevelForKey(.popUpMenuWindow)), let hit = MacAccess.hit(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) else { return false }
             return hit.pid == front.pid && [kAXMenuItemRole, kAXMenuRole].contains(hit.role)
+        }
+    }
+    func controls(_ front: MacFront) -> [MacElement] {
+        MacAccess.controls(front.pid, within: display).map { hit in
+            MacElement(role: hit.role, label: String(hit.label.prefix(200)),
+                       frame: CGRect(x: (hit.frame.minX - display.minX) / display.width, y: (hit.frame.minY - display.minY) / display.height,
+                                     width: hit.frame.width / display.width, height: hit.frame.height / display.height))
         }
     }
     func menus(_ front: MacFront) -> [MuseText] {

@@ -51,12 +51,14 @@ import Observation
     }
 
     let link = MuseLink(profile: MuseProfile(displayName: MacCatalog.displayName, modelID: "skydive-mac", commands: MacCatalog.commands,
-                                             guide: MacCatalog.guide, screenCommand: "mac.screen"), importsAtLaunch: false)
+                                             guide: MacCatalog.guide, screenCommand: "mac.screen", modelName: MacCatalog.modelName), importsAtLaunch: false)
     private(set) var active = false
     /// False until macOS has loaded its text reader. The first time after installing, that takes about half a minute.
     private(set) var canRead = false
     private(set) var ending = ""
     private(set) var history = [Entry]()
+    /// Moves the panel off a point on the screen. True when it had to.
+    @ObservationIgnored var stepAside: ((CGPoint) -> Bool)?
     @ObservationIgnored private var finished: Date?
     @ObservationIgnored private var mac: LiveMac?
     @ObservationIgnored private var pilot: MacPilot?
@@ -94,6 +96,7 @@ import Observation
         let mac = LiveMac(), pilot = MacPilot(device: mac)
         self.mac = mac
         self.pilot = pilot
+        mac.stepAside = { [weak self] in self?.stepAside?($0) ?? false }
         mac.prepare()
         active = true
         ending = ""
@@ -114,6 +117,15 @@ import Observation
                 guard MacPermissions.canControl else { self.stop(reason: "Accessibility was turned off for Skydive."); return }
             }
         }
+    }
+
+    enum Lesson { case idle, sending, sent, failed }
+    private(set) var lesson = Lesson.idle
+    /// Asks Muse, in the user's own chat, to remember that it has this Mac. Only ever called from a button.
+    func teach() {
+        guard link.state == .ready, lesson != .sending else { return }
+        lesson = .sending
+        Task { lesson = await link.say(MacCatalog.lesson) ? .sent : .failed }
     }
 
     func stop(reason: String = "") {

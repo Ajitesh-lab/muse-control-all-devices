@@ -201,4 +201,7 @@ for name in ["mac.open", "mac.run", "device.guide"] {
 }
 expect(JSONSerialization.isValidJSONObject(MacCatalog.commands()), "the catalog is valid JSON")
 expect(MacCatalog.guide.contains(MacCatalog.whenToUse) && MacCatalog.displayName == "Skydive Mac", "guide and name")
+expect(MacCatalog.guide.utf8.count <= 4096, "Muse accepts guides up to 4096 bytes")
+expect((1...128).contains(MacCatalog.modelName.count) && MacCatalog.modelName.allSatisfy { $0.isASCII && $0 != "\"" && $0 != "\\" }, "a model name Muse accepts")
+expect(parse("mac.screen") == .screen(image: false) && parse("mac.screen", #"{"include_image":true}"#) == .screen(image: true), "the picture is optional")
 finish("Mac GuardTests")

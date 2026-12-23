@@ -13,7 +13,7 @@ build() { # name, main file, sources...
 build guard Tests/Mac/GuardTests.swift "$muse"/MuseCommands.swift "$mac"/{MacCommands,MacGuard,MacCatalog}.swift & a=$!
 b=
 if [ "${1:-}" != --rules ]; then
-  build pilot Tests/Mac/PilotTests.swift "$muse"/{MuseCommands,MuseScreen}.swift "$mac"/{MacCommands,MacGuard,MacCatalog,MacPilot}.swift Runtime/Sources/PhoneProbeCore/ScreenMatch.swift & b=$!
+  build pilot Tests/Mac/PilotTests.swift "$muse"/{MuseCommands,MuseScreen}.swift "$mac"/{MacCommands,MacGuard,MacCatalog,MacPilot,MacTargets}.swift Runtime/Sources/PhoneProbeCore/ScreenMatch.swift & b=$!
 fi
 status=0
 wait "$a" || status=1
