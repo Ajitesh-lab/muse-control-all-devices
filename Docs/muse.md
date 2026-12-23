@@ -9,8 +9,17 @@ This started as [skydive-ios](https://github.com/JuanQuenga/skydive-ios), where 
 | Device | Name in Muse | Code | State |
 |:--|:--|:--|:--|
 | iPhone | Skydive iPhone | `Examples/CellUseDemo/Muse/` | Works with real Muse. One-step texting is new and not yet confirmed on the phone. |
-| Mac | Skydive Mac | `Examples/SkydiveMac/` | Built and linked. Not yet confirmed with real Muse. |
+| Mac | Skydive Mac | `Examples/SkydiveMac/` | Works with real Muse. The faster version with the glass panel is not yet confirmed with it. |
 | iPad | | | Not started. Needs landscape, its own pairing and its own link. |
+
+### Which device Muse uses
+
+- **Named device:** always that one.
+- **Email and calendar:** Muse's own Gmail and Google Calendar connectors.
+- **iPhone:** texts, WhatsApp, Snapchat, calls, alarms, notes, reminders, music and anything only on the phone.
+- **Mac:** websites, browser tabs, documents, files and Mac apps.
+
+Each device tells Muse this in `whenToUse` (`MuseCatalog.swift`, `MacCatalog.swift`). Keep them in agreement when adding a device.
 
 ## How it fits together
 
