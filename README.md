@@ -1,3 +1,5 @@
+<img src="Examples/SkydiveMac/Icon.png" width="128" height="128" alt="App icon: a Mac and an iPhone that share one sound wave">
+
 # Muse Control All Devices
 
 Talk to [Muse](https://muse.ai) and have it use your iPhone and Mac for you: open apps, send texts, look things up, and read the screen out loud. It works by voice or from the Muse app, with your own Muse account.
@@ -115,8 +117,8 @@ Run every test with `bash Scripts/test-all.sh`, after building for iPhone once.
 
 ## License and credits
 
-The code is under the [Apache License 2.0](LICENSE). That license does not cover the Skydive artwork.
+The code is under the [Apache License 2.0](LICENSE).
 
 Grew from [Skydive for iOS](https://github.com/JuanQuenga/skydive-ios), where ChatGPT controls the iPhone. Built on [cell-use](https://github.com/Raynan00/cell-use/tree/61871a1df2ffe9850c13b599318b6c4e4292daee), [DeviceHub](https://github.com/JaviSoto/device-hub-ios) and [idevice](https://github.com/jkcoxson/idevice).
 
-The Skydive artwork comes from the ChatGPT Mac app. This project is independent of OpenAI. See [LICENSE](LICENSE), [NOTICE](NOTICE) and [third-party notices](THIRD_PARTY_NOTICES.md) for attribution.
+The app icon was made for this project. This project is independent of OpenAI. See [LICENSE](LICENSE), [NOTICE](NOTICE) and [third-party notices](THIRD_PARTY_NOTICES.md) for attribution.

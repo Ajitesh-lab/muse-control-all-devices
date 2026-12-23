@@ -19,8 +19,8 @@ swiftc -O -swift-version 6 -parse-as-library -target arm64-apple-macosx26.0 -mod
 
 icon="$out/Skydive.iconset"; rm -rf "$icon"; mkdir -p "$icon"
 for size in 16 32 128 256 512; do
-  sips -z $size $size Examples/CellUseDemo/App.xcassets/AppIcon.appiconset/Skydive.png --out "$icon/icon_${size}x${size}.png" >/dev/null
-  sips -z $((size * 2)) $((size * 2)) Examples/CellUseDemo/App.xcassets/AppIcon.appiconset/Skydive.png --out "$icon/icon_${size}x${size}@2x.png" >/dev/null
+  sips -z $size $size Examples/SkydiveMac/Icon.png --out "$icon/icon_${size}x${size}.png" >/dev/null
+  sips -z $((size * 2)) $((size * 2)) Examples/SkydiveMac/Icon.png --out "$icon/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$icon" -o "$app/Contents/Resources/Skydive.icns"; rm -rf "$icon"
 
