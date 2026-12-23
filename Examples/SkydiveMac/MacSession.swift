@@ -1,0 +1,186 @@
+import AppKit
+import Carbon.HIToolbox
+import Observation
+
+/// Control+Option+Command+Period stops Muse from anywhere, whichever app is in front.
+@MainActor final class MacStopKey {
+    static let label = "Control-Option-Command-Period"
+    private var key: EventHotKeyRef?
+    private var handler: EventHandlerRef?
+    private let action: @MainActor () -> Void
+
+    init(action: @escaping @MainActor () -> Void) { self.action = action }
+
+    /// False when macOS or another app already uses the shortcut.
+    func start() -> Bool {
+        guard key == nil else { return true }
+        var kind = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let me = Unmanaged.passUnretained(self).toOpaque()
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
+            guard let context else { return noErr }
+            let owner = Unmanaged<MacStopKey>.fromOpaque(context).takeUnretainedValue()
+            MainActor.assumeIsolated { owner.action() }
+            return noErr
+        }, 1, &kind, me, &handler)
+        let id = EventHotKeyID(signature: 0x534B_5944, id: 1) // "SKYD"
+        guard RegisterEventHotKey(UInt32(kVK_ANSI_Period), UInt32(controlKey | optionKey | cmdKey), id, GetApplicationEventTarget(), 0, &key) == noErr else {
+            stop()
+            return false
+        }
+        return true
+    }
+
+    func stop() {
+        if let key { UnregisterEventHotKey(key) }
+        if let handler { RemoveEventHandler(handler) }
+        key = nil; handler = nil
+    }
+}
+
+/// A user-started period in which the linked Muse account can see and use this Mac.
+@MainActor @Observable final class MacSession {
+    struct Entry: Identifiable, Equatable {
+        let id = UUID()
+        let date = Date()
+        let title: String
+        var result: Result = .running
+        /// How long the Mac took, and how long Muse took to ask for it after the step before.
+        var seconds: Double?
+        var thinking: Double?
+        enum Result { case running, done, refused }
+    }
+
+    let link = MuseLink(profile: MuseProfile(displayName: MacCatalog.displayName, modelID: "skydive-mac", commands: MacCatalog.commands,
+                                             guide: MacCatalog.guide, screenCommand: "mac.screen"), importsAtLaunch: false)
+    private(set) var active = false
+    /// False until macOS has loaded its text reader. The first time after installing, that takes about half a minute.
+    private(set) var canRead = false
+    private(set) var ending = ""
+    private(set) var history = [Entry]()
+    @ObservationIgnored private var finished: Date?
+    @ObservationIgnored private var mac: LiveMac?
+    @ObservationIgnored private var pilot: MacPilot?
+    @ObservationIgnored private var monitor: Task<Void, Never>?
+    @ObservationIgnored private var awake: (any NSObjectProtocol)?
+    @ObservationIgnored private var stopKey: MacStopKey?
+
+    /// Reads a small made-up picture, never the screen.
+    func prepare() async {
+        guard !canRead, let context = CGContext(data: nil, width: 320, height: 80, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return }
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: 320, height: 80))
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: "Skydive", attributes: [.font: NSFont.systemFont(ofSize: 36)]))
+        context.textPosition = CGPoint(x: 20, y: 25)
+        CTLineDraw(line, context)
+        // Preparing can fail while macOS is busy. Commands report it themselves if it still does after this.
+        for _ in 0..<3 where !Task.isCancelled {
+            guard let image = context.makeImage(), (try? await MuseScreen.texts(in: MuseFrame(image: image, receivedAt: Date(), portrait: true))) == nil else { break }
+            try? await Task.sleep(for: .seconds(2))
+        }
+        canRead = true
+    }
+
+    /// Only ever called from a button the user presses.
+    func start() {
+        guard !active, canRead, link.linked else { return }
+        guard MacPermissions.canSee, MacPermissions.canControl else { ending = "Allow both permissions first."; return }
+        let stopKey = MacStopKey { [weak self] in self?.stop(reason: "Stopped with \(MacStopKey.label)") }
+        guard stopKey.start() else {
+            ending = "Another app uses the stop shortcut \(MacStopKey.label). Close that app and try again."
+            return
+        }
+        self.stopKey = stopKey
+        let mac = LiveMac(), pilot = MacPilot(device: mac)
+        self.mac = mac
+        self.pilot = pilot
+        mac.prepare()
+        active = true
+        ending = ""
+        history = []
+        finished = nil
+        awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled], reason: "Muse can use this Mac")
+        link.onCommand = { [weak self] command, params in
+            guard let self, self.active else { return ["ok": false, "error": "The session has ended."] }
+            return await self.carryOut(command, params, pilot)
+        }
+        link.onConnectionLost = { pilot.dropWaiting() }
+        link.connect()
+        monitor = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, self.active else { return }
+                if self.link.state == .relink { self.stop(reason: "Muse no longer recognizes this Mac. Link it again."); return }
+                guard MacPermissions.canControl else { self.stop(reason: "Accessibility was turned off for Skydive."); return }
+            }
+        }
+    }
+
+    func stop(reason: String = "") {
+        guard active else { return }
+        // First, so nothing more reaches the Mac even while the rest is being cleaned up.
+        active = false
+        mac?.isActive = false
+        pilot?.cancel(); pilot = nil
+        mac?.finish(); mac = nil
+        ending = reason
+        monitor?.cancel(); monitor = nil
+        link.onCommand = nil
+        link.onConnectionLost = nil
+        link.disconnect()
+        stopKey?.stop(); stopKey = nil
+        if let awake { ProcessInfo.processInfo.endActivity(awake) }
+        awake = nil
+        for index in history.indices where history[index].result == .running { history[index].result = .refused }
+    }
+
+    private func carryOut(_ command: String, _ params: [String: Any], _ pilot: MacPilot) async -> [String: Any] {
+        guard let title = Self.title(command) else { return await pilot.perform(command, params) }
+        let gap = finished.map { -$0.timeIntervalSinceNow }
+        let entry = Entry(title: title, thinking: gap.flatMap { $0 < 90 ? $0 : nil })
+        defer { finished = Date() }
+        history = Array(([entry] + history).prefix(30))
+        let reply = await pilot.perform(command, params)
+        if let index = history.firstIndex(where: { $0.id == entry.id }) {
+            let stopped = (reply["payload"] as? [String: Any])?["stopped_at"] != nil
+            history[index].result = reply["ok"] as? Bool == true && !stopped ? .done : .refused
+            history[index].seconds = -entry.date.timeIntervalSinceNow
+        }
+        return reply
+    }
+
+    /// What the user sees. Never include typed text or anything read from the screen.
+    private static func title(_ command: String) -> String? {
+        switch command {
+        case "mac.screen": "Looked at the screen"
+        case "mac.run": "Did several steps"
+        case "mac.expect": "Checked the screen"
+        case "mac.click": "Clicked"
+        case "mac.type": "Typed text"
+        case "mac.key": "Pressed keys"
+        case "mac.scroll": "Scrolled"
+        case "mac.open": "Opened an app or page"
+        case "mac.wait": "Waited"
+        default: nil
+        }
+    }
+}
+
+/// A link that `Scripts/link-muse.sh --mac` left for this app. It is used only after the user agrees,
+/// because any program could leave a file there and so hand this Mac to someone else's Muse account.
+enum MacStagedLink {
+    private static var file: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("muse-pairing.json")
+    }
+
+    static func load() -> MusePairingRecord? {
+        guard let file else { return nil }
+        var info = stat()
+        // A plain file of this user that nobody else can read, and not a pointer to another file.
+        guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(), info.st_mode & 0o077 == 0, info.st_size < 65536,
+              let data = try? Data(contentsOf: file) else { return nil }
+        return try? JSONDecoder().decode(MusePairingRecord.self, from: data)
+    }
+
+    static func discard() { if let file { try? FileManager.default.removeItem(at: file) } }
+}
