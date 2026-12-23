@@ -20,7 +20,7 @@ struct SkydiveAttributes: ActivityAttributes {
         var title: String {
             switch self {
             case .ready: "Connecting"
-            case .sharing: "Listening"
+            case .sharing: "Muse can use this iPhone"
             case .paused: "Sharing paused"
             case .feedback(let note):
                 switch note.kind {

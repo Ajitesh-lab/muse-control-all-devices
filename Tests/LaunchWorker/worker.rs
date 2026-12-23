@@ -18,6 +18,10 @@ trait RsdService {
 mod core_device {
     use super::*;
     pub struct AppServiceClient;
+    pub struct AppListEntry {
+        pub bundle_identifier: String,
+        pub name: String,
+    }
     impl RsdService for AppServiceClient {
         fn rsd_service_name() -> String {
             "appservice".into()
@@ -30,6 +34,22 @@ mod core_device {
         ) -> Result<Self, ()> {
             CONNECTIONS.fetch_add(1, SeqCst);
             Ok(Self)
+        }
+        pub async fn list_apps(
+            &mut self,
+            clips: bool,
+            removable: bool,
+            hidden: bool,
+            internal: bool,
+            default: bool,
+        ) -> Result<Vec<AppListEntry>, ()> {
+            assert!(!clips && removable && !hidden && !internal && default);
+            Ok(vec![AppListEntry { bundle_identifier: "com.apple.Preferences".into(), name: "Settings".into() }])
+        }
+        pub async fn open_link(&mut self, target: &str, link: &str) -> Result<(), ()> {
+            assert_eq!((target, link), ("com.apple.MobileSMS", "sms:1&body=hi"));
+            REQUESTS.fetch_add(1, SeqCst);
+            Ok(())
         }
         pub async fn launch_application(
             &mut self,
@@ -72,7 +92,17 @@ async fn connection_reuse_and_timeout() {
             if target == 3 { -4 } else { 1 }
         );
     }
-    assert_eq!(REQUESTS.load(SeqCst), 4);
+    let open = |bundle: &str| unsafe { skydive_launch_bundle(bundle.as_ptr(), bundle.len()) };
+    assert_eq!(open("com.example.unknown"), 0);
+    let id = open("com.apple.Preferences");
+    assert_ne!(id, 0);
+    tokio::task::yield_now().await;
+    assert_eq!(skydive_launch_poll(id, true), 1);
+    let link = "sms:1&body=hi";
+    let id = unsafe { skydive_open_message(link.as_ptr(), link.len()) };
+    tokio::task::yield_now().await;
+    assert_eq!(skydive_launch_poll(id, true), 1);
+    assert_eq!(REQUESTS.load(SeqCst), 6);
     assert_eq!(CONNECTIONS.load(SeqCst), 2);
     worker.abort();
     let _ = worker.await;

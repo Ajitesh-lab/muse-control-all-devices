@@ -40,7 +40,7 @@ private struct Badge: View {
                     } else if let note = context.state.feedbackNote, note.needsAlert {
                         Text(verbatim:note.text).font(.subheadline).lineLimit(3).privacySensitive()
                     } else {
-                        Text(context.state.sharingActive ? "Sharing screen and microphone" : context.state.title)
+                        Text(context.state.sharingActive ? "Muse can see and use this iPhone" : context.state.title)
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                 }

@@ -5,10 +5,11 @@ import UIKit
 @main
 struct PhoneProbeApp: App {
     init() {
-        SessionActivity.clearPreviousSessions()
+        MuseActivity.clearPrevious()
+        MuseVault.removeChatGPTSignIn()
         ContinuedWork.shared.prepareConfiguration()
     }
     var body: some Scene {
-        WindowGroup { GlideHome() }
+        WindowGroup { MuseHome() }
     }
 }

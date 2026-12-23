@@ -1,0 +1,330 @@
+import AppKit
+import CellUse
+import Foundation
+
+@MainActor final class FakePhone: MuseDevice {
+    var labels: [(String, Double, Double)] = [("General", 0.2, 0.3), ("Send", 0.8, 0.6)]
+    var outsideApp = true
+    var blocker: String?
+    var frozen = false
+    var log = [String]()
+    /// What search shows once typing starts.
+    var results: [(String, Double, Double)]?
+    var typed = ""
+    var onKey: ((MuseKeystroke) -> Void)?
+    /// A round blue button with a white arrow, and its size in points.
+    var arrow: (x: Double, y: Double, size: Double)?
+    private var cache: (String, CGImage)?
+
+    private var picture: CGImage {
+        let key = labels.map { "\($0.0)\($0.1)\($0.2)" }.joined() + "\(String(describing: arrow))"
+        if let cache, cache.0 == key { return cache.1 }
+        let width = 603, height = 1311
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.setFillColor(.white); context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        for (text, x, y) in labels {
+            let value = text as NSString, style: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 30), .foregroundColor: NSColor.black]
+            let size = value.size(withAttributes: style)
+            value.draw(at: CGPoint(x: x * 603 - size.width / 2, y: (1 - y) * 1311 - size.height / 2), withAttributes: style)
+        }
+        if let arrow {
+            let box = CGRect(x: arrow.x * 603 - arrow.size / 2, y: (1 - arrow.y) * 1311 - arrow.size / 2, width: arrow.size, height: arrow.size)
+            context.setFillColor(CGColor(red: 0, green: 0.48, blue: 1, alpha: 1)); context.fillEllipse(in: box)
+            context.setFillColor(.white); context.fill(CGRect(x: box.midX - 3, y: box.minY + 12, width: 6, height: arrow.size - 24))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let image = context.makeImage()!
+        cache = (key, image)
+        return image
+    }
+    var onFrame: (() -> Void)?
+    var frame: MuseFrame? {
+        defer { onFrame?() }
+        return frozen ? nil : MuseFrame(image: picture, receivedAt: Date(), portrait: true)
+    }
+    func send(_ event: PhoneInputEvent) async throws {
+        switch event {
+        case let .tap(x, y): log.append(String(format: "tap %.1f %.1f", x, y)); onTap?()
+        case let .touch(_, y, phase): if phase != .moved { log.append(String(format: "\(phase) %.2f", y)) }
+        case .character(let c): typed.append(c); if let results { labels = results }
+        case .releaseAll: log.append("release")
+        }
+    }
+    func press(_ key: MuseKeystroke) async throws { 
+        switch key { case .key(let name): log.append(name.rawValue); case .selectAll: log.append("selectAll") }
+        onKey?(key)
+    }
+    var onTap: (() -> Void)?
+    var chat: (() -> Void)?
+    func openMessage(to name: String, number: String?, text: String) async throws -> [String] {
+        guard let chat else { throw MuseFailure("No contact.") }
+        log.append("message \(name)"); outsideApp = true; chat()
+        return ["Mum"]
+    }
+    var installed = Set<String>()
+    func launch(_ name: String) async throws -> Bool {
+        guard installed.contains(name) else { return false }
+        log.append("launch \(name)"); outsideApp = true
+        return true
+    }
+    func pressHome() async throws { log.append("home"); outsideApp = true }
+}
+
+@MainActor func run() async {
+    let timing = MusePhone.Timing(settleDelay: 0.02, settleLimit: 0.5, poll: 0.01, pace: 0.01, typingPace: 0.01, patience: 0.4, runLimit: 5, frameAge: 1.5, frameWait: 0.1)
+    func fresh() -> (FakePhone, MusePhone) { let d = FakePhone(); return (d, MusePhone(device: d, timing: timing)) }
+    func ok(_ reply: [String: Any]) -> Bool { reply["ok"] as? Bool == true }
+    func error(_ reply: [String: Any]) -> String { reply["error"] as? String ?? "" }
+
+    do { // Reading
+        let (_, phone) = fresh()
+        let reply = await phone.perform("phone.screen", [:])
+        let payload = reply["payload"] as? [String: Any] ?? [:]
+        let texts = payload["texts"] as? [[Any]] ?? []
+        expect(ok(reply), "screen works")
+        expect(texts.contains { $0.count == 3 && $0[0] as? String == "General" && abs(($0[1] as? Int ?? 0) - 120) < 12 && abs(($0[2] as? Int ?? 0) - 391) < 12 }, "text position: \(texts)")
+        let jpeg = (payload["data_base64"] as? String).flatMap { Data(base64Encoded: $0) }
+        expect(jpeg.flatMap { NSBitmapImageRep(data: $0) }?.pixelsWide == payload["width"] as? Int, "image matches the coordinates")
+        expect((try? JSONSerialization.data(withJSONObject: reply)).map { $0.count < 250_000 } == true, "reply fits a message")
+    }
+    do { // Tapping and confirmation
+        let (device, phone) = fresh()
+        expect(ok(await phone.perform("phone.tap", ["label": "general"])), "tap by label")
+        expectEqual(device.log, ["tap 0.2 0.3"], "tap lands on the label")
+        expect(error(await phone.perform("phone.tap", ["label": "Send"])).hasPrefix("needs_confirmation"), "send needs a yes")
+        expect(error(await phone.perform("phone.tap", ["x": 480, "y": 782])).hasPrefix("needs_confirmation"), "send by position needs a yes")
+        expectEqual(device.log.count, 1, "refused taps never reach the phone")
+        expect(ok(await phone.perform("phone.tap", ["label": "Send", "confirmed": true])), "confirmed send")
+        expectEqual(device.log.last, "tap 0.8 0.6", "confirmed tap lands")
+        expect(!ok(await phone.perform("phone.tap", ["label": "Missing"])), "missing label")
+    }
+    do { // Typing
+        let (device, phone) = fresh()
+        let long = String(repeating: "Hello there. ", count: 8)
+        expect(ok(await phone.perform("phone.type", ["text": long])), "long text")
+        expectEqual(device.typed, long, "text over 32 characters arrives whole and in order")
+        device.typed = ""
+        expect(error(await phone.perform("phone.type", ["text": "hi", "enter": true])).hasPrefix("needs_confirmation"), "Return near Send needs a yes")
+        expectEqual(device.typed, "", "a refusal types nothing")
+        device.labels = [("Search", 0.5, 0.2)]
+        expect(ok(await phone.perform("phone.type", ["text": "hi", "clear": true, "enter": true])), "clear, type, enter")
+        expectEqual(device.log.suffix(3), ["selectAll", "backspace", "enter"].suffix(3), "keys in order")
+    }
+    do { // Send buttons without words
+        let (device, phone) = fresh()
+        device.labels = [("Mum", 0.5, 0.1), ("Hello", 0.3, 0.55)]
+        device.arrow = (0.91, 0.55, 48)
+        expect(error(await phone.perform("phone.tap", ["x": 546, "y": 717])).hasPrefix("needs_confirmation"), "a send arrow needs a yes")
+        expectEqual(device.log, [], "the arrow was not tapped")
+        expect(ok(await phone.perform("phone.tap", ["x": 546, "y": 717, "confirmed": true])), "a confirmed send arrow")
+        expect(ok(await phone.perform("phone.tap", ["x": 300, "y": 500])), "other places are fine")
+        device.arrow = (0.86, 0.55, 90)
+        expect(ok(await phone.perform("phone.tap", ["x": 516, "y": 717])), "an app icon is not a send button")
+        device.arrow = (0.86, 0.55, 16)
+        expect(ok(await phone.perform("phone.tap", ["x": 516, "y": 717])), "a dot is not a send button")
+    }
+    do { // Apple's own send symbols, at the size of a real screen
+        func icons(_ symbol: String, _ color: NSColor, dark: Bool, size: CGFloat = 30, x: Double = 0.91) -> [MuseIcon.Button] {
+            let context = CGContext(data: nil, width: 1206, height: 2622, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.displayP3)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            context.setFillColor(dark ? .black : .white); context.fill(CGRect(x: 0, y: 0, width: 1206, height: 2622))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            let style = NSImage.SymbolConfiguration(pointSize: size * 3 * 0.8, weight: .semibold).applying(.init(paletteColors: [.white, color]))
+            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!.withSymbolConfiguration(style)!
+            image.draw(at: CGPoint(x: x * 1206 - image.size.width / 2, y: 1180 - image.size.height / 2), from: .zero, operation: .sourceOver, fraction: 1)
+            NSGraphicsContext.restoreGraphicsState()
+            return MuseIcon.find(in: context.makeImage()!)
+        }
+        for dark in [false, true] {
+            for color in [NSColor.systemBlue, .systemGreen] {
+                let found = icons("arrow.up.circle.fill", color, dark: dark)
+                expect(found.count == 1 && found[0].hasGlyph && MuseIcon.button(at: CGPoint(x: 0.91, y: 0.55), in: found) != nil, "send arrow \(color) dark \(dark): \(found)")
+            }
+            expect(icons("arrow.up.circle.fill", .systemGray, dark: dark).isEmpty, "gray is not a send button")
+            expect(icons("arrow.up.circle.fill", .systemBlue, dark: dark, x: 0.3).isEmpty, "the left side is not checked")
+        }
+    }
+    do { // Texting in one step
+        let (device, phone) = fresh()
+        func send(_ params: [String: Any] = [:]) async -> [String: Any] {
+            device.log = []
+            let reply = await phone.perform("phone.message", ["to": "mum", "text": "I am on my way"].merging(params) { $1 })
+            return reply["payload"] as? [String: Any] ?? reply
+        }
+        func show(_ title: String, _ text: String) { device.labels = [(title, 0.5, 0.1), (text, 0.4, 0.55)]; device.arrow = (0.91, 0.55, 48) }
+        expect(await send(["confirmed": true])["ok"] as? Bool == false, "an unknown contact")
+        device.chat = { show("Mum", "I am on my way") }
+        device.onTap = { device.labels = [("Mum", 0.5, 0.1), ("I am on my way", 0.6, 0.45), ("iMessage", 0.3, 0.55)]; device.arrow = nil }
+        var reply = await send(["confirmed": true])
+        expect(reply["sent"] as? Bool == true, "sends: \(reply)")
+        expectEqual(device.log, ["message mum", "tap 0.9 0.6"], "one tap, on the send button")
+        reply = await send()
+        expect(reply["sent"] as? Bool == false && (reply["send_button"] as? [Int])?.count == 2, "prepares without a yes: \(reply)")
+        expectEqual(device.log, ["message mum"], "and presses nothing")
+        device.chat = { show("Mum and Dad", "I am on my way") }
+        reply = await send(["confirmed": true])
+        expect(reply["sent"] as? Bool == false && device.log == ["message mum"], "never sends in another chat")
+        device.chat = { show("Mum", "old words I am on my way") }
+        reply = await send(["confirmed": true])
+        expect(reply["sent"] as? Bool == false && device.log == ["message mum"], "never sends other words")
+        device.chat = { show("Mum", "I am on my way") }
+        device.onTap = nil
+        reply = await send(["confirmed": true])
+        expect(reply["sent"] as? String == "unclear" && device.log.count == 2, "does not claim or repeat an unclear send")
+    }
+    do { // Private screens
+        let (device, phone) = fresh()
+        device.labels = [("Enter Passcode", 0.5, 0.3), ("1", 0.3, 0.5)]
+        expect(!ok(await phone.perform("phone.type", ["text": "1234"])), "never types a passcode")
+        expect(!ok(await phone.perform("phone.tap", ["x": 180, "y": 652])), "never taps a passcode")
+        expectEqual(device.typed + device.log.joined(), "", "nothing sent to a passcode screen")
+        let payload = await phone.perform("phone.screen", [:])["payload"] as? [String: Any]
+        expect(payload?["data_base64"] == nil, "no picture of a passcode screen")
+        expect((payload?["texts"] as? [Any])?.isEmpty == true && payload?["private_screen"] as? Bool == true, "no text of a passcode screen")
+        expect(!ok(await phone.perform("phone.swipe", ["from_x": 180, "from_y": 652, "to_x": 180, "to_y": 900])), "no drags on a passcode screen")
+        expectEqual(device.log, [], "the drag never reached the phone")
+    }
+    do { // Opening apps
+        let (device, phone) = fresh()
+        device.outsideApp = false
+        expect(!ok(await phone.perform("phone.tap", ["label": "General"])), "no taps inside Skydive")
+        device.labels = [("Notes", 0.15, 0.5), ("Maps", 0.85, 0.5)]
+        expect(ok(await phone.perform("phone.open", ["name": "Notes"])), "open works from Skydive")
+        expect(device.typed.isEmpty && device.log.last?.hasPrefix("tap 0.1 ") == true || device.log.last?.hasPrefix("tap 0.2 ") == true, "taps an icon that is on the Home Screen: \(device.log)")
+        device.labels = [("Maps", 0.6, 0.5)]
+        device.results = [("Notes", 0.5, 0.2)]
+        expect(ok(await phone.perform("phone.open", ["name": "Notes"])), "search opens an app that is elsewhere")
+        expectEqual(device.typed, "Notes", "searches by name")
+        expectEqual(device.log.last, "enter", "opens the result")
+        device.log = []; device.outsideApp = false; device.installed = ["Settings", "Chase"]
+        expect(ok(await phone.perform("phone.open", ["name": "Settings"])), "opens an installed app directly")
+        expectEqual(device.log, ["launch Settings"], "without searching or typing")
+        device.log = []
+        expect(!ok(await phone.perform("phone.open", ["name": "Chase"])), "blocked app")
+        expectEqual(device.log, [], "blocked app does nothing")
+        for name in ["pay", "Cash", "walle", "pass"] {
+            expect(!ok(await phone.perform("phone.open", ["name": name])), "part of a blocked name: \(name)")
+        }
+        expectEqual(device.log, [], "part of a blocked name does nothing")
+        device.labels = [("Maps", 0.6, 0.5)]
+        device.results = [("Money", 0.5, 0.2), ("PayPal", 0.5, 0.4)]
+        expect(!ok(await phone.perform("phone.open", ["name": "Money"])), "a blocked app among the results")
+        expect(device.log.last != "enter", "no Return with a blocked app among the results")
+        device.results = nil
+        device.labels = [("Calendar", 0.5, 0.2)]
+        expect(!ok(await phone.perform("phone.open", ["name": "Notes"])), "search that did not open")
+        expect(device.log.last != "enter", "no Return without a result")
+    }
+    do { // Lost control
+        let (device, phone) = fresh()
+        device.frozen = true
+        expect(error(await phone.perform("phone.screen", [:])).contains("locked"), "hidden screen")
+        device.frozen = false; device.blocker = "Phone control is off."
+        expectEqual(error(await phone.perform("phone.home", [:])), "Phone control is off.", "blocker is explained")
+        expect(ok(await phone.perform("device.health", [:])), "health still answers")
+        device.blocker = nil
+        device.onKey = { _ in device.frozen = true }
+        let reply = await phone.perform("phone.key", ["key": "tab"])
+        expect(ok(reply) && (reply["payload"] as? [String: Any])?["screen_error"] != nil, "a done action is not reported as failed")
+    }
+    do { // Waiting for the screen to react
+        let slow = MusePhone.Timing(settleDelay: 0.5, settleLimit: 1, poll: 0.01, pace: 0.01, typingPace: 0.01, frameWait: 0.1)
+        let device = FakePhone(), phone = MusePhone(device: device, timing: slow)
+        func shows(_ reply: [String: Any], _ text: String) -> Bool {
+            ((reply["payload"] as? [String: Any])?["texts"] as? [[Any]])?.contains { $0.first as? String == text } == true
+        }
+        _ = await phone.perform("phone.screen", ["include_image": false])
+        device.onKey = { _ in Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(200))
+            device.labels = [("Loaded", 0.5, 0.3), ("Everything here is new", 0.5, 0.5), ("Another line of text", 0.5, 0.7)]
+        } }
+        let reply = await phone.perform("phone.key", ["key": "tab"])
+        expect(shows(reply, "Loaded"), "waits for a slow screen instead of returning the old one: \(reply)")
+    }
+    do { // Several steps at once
+        let (device, phone) = fresh()
+        func run(_ steps: String) async -> [String: Any] { await phone.perform("phone.run", ["steps": steps]) }
+        func payload(_ reply: [String: Any]) -> [String: Any] { reply["payload"] as? [String: Any] ?? [:] }
+        var reply = await run(#"[{"command":"tap","label":"General"},{"command":"phone.type","text":"hi"},{"command":"swipe","direction":"down"}]"#)
+        expect(ok(reply) && payload(reply)["completed"] as? Int == 3 && payload(reply)["done"] as? Bool == true, "all steps run")
+        expect(device.typed == "hi" && device.log.first == "tap 0.2 0.3" && device.log.last?.hasPrefix("ended") == true, "steps run in order")
+
+        device.log = []; device.typed = ""
+        reply = await run(#"[{"command":"type","text":"hi"},{"command":"tap","label":"Send"},{"command":"type","text":"more"}]"#)
+        expect(payload(reply)["stopped_at"] as? Int == 2 && payload(reply)["done"] as? Bool == false, "stops at Send")
+        expect((payload(reply)["reason"] as? String)?.hasPrefix("needs_confirmation") == true, "says why it stopped")
+        expect(device.typed == "hi" && device.log.isEmpty, "nothing after the stopped step runs")
+
+        device.typed = ""
+        expect(!ok(await run(#"[{"command":"type","text":"hi"},{"command":"tap"}]"#)), "a bad step refuses the list")
+        expect(!ok(await run(#"[{"command":"type","text":"hi"},{"command":"run","steps":"[]"}]"#)), "lists do not nest")
+        expectEqual(device.typed, "", "a refused list does nothing")
+
+        device.labels = [("General", 0.2, 0.3)]
+        let late = Task { @MainActor in try? await Task.sleep(for: .milliseconds(150)); device.labels = [("Mum", 0.5, 0.1), ("Hello", 0.5, 0.5)] }
+        reply = await run(#"[{"command":"tap","label":"Hello"},{"command":"expect","text":"mum","top":true},{"command":"expect","text":"hello","top":true},{"command":"type","text":"x"}]"#)
+        await late.value
+        expect(payload(reply)["completed"] as? Int == 2, "waits for a label, and checks the name at the top: \(reply)")
+        expectEqual(device.typed, "", "a failed check stops the typing")
+
+        device.labels = [("Enter Passcode", 0.5, 0.3)]
+        expect(!ok(await run(#"[{"command":"type","text":"1234"}]"#)) && device.typed.isEmpty, "steps never type a passcode")
+    }
+    do { // Drags
+        let (device, phone) = fresh()
+        expect(!ok(await phone.perform("phone.swipe", ["from_x": 480, "from_y": 782, "to_x": 480.01, "to_y": 782])), "a tiny drag is a tap")
+        expect(!ok(await phone.perform("phone.swipe", ["from_x": 480, "from_y": 782, "to_x": 500, "to_y": 790])), "a short drag may be a tap")
+        expectEqual(device.log, [], "refused drags never reach the phone")
+        expect(ok(await phone.perform("phone.swipe", ["from_x": 300, "from_y": 700, "to_x": 300, "to_y": 500])), "a real drag works")
+    }
+    do { // The user takes over while the screen is being read
+        let (device, phone) = fresh()
+        device.labels = [("Notes", 0.5, 0.2)]
+        device.onFrame = { device.outsideApp = false }
+        for (command, params) in [("phone.key", ["key": "enter"]), ("phone.type", ["text": "hi", "clear": true]), ("phone.tap", ["label": "Notes"])] as [(String, [String: Any])] {
+            device.outsideApp = true
+            expect(!ok(await phone.perform(command, params)), "\(command) stops when the user takes over")
+        }
+        expectEqual(device.typed + device.log.joined(), "", "nothing sent after the user takes over")
+    }
+    do { // Order and stopping
+        let (device, phone) = fresh()
+        func start(_ command: String, _ params: [String: any Sendable]) -> Task<MuseReply, Never> {
+            Task { @MainActor in MuseReply(await phone.perform(command, params)) }
+        }
+        let first = start("phone.type", ["text": "one "])
+        try? await Task.sleep(for: .milliseconds(5))
+        let second = start("phone.type", ["text": "two"])
+        _ = (await first.value, await second.value)
+        expectEqual(device.typed, "one two", "commands do not interleave")
+        let waiting = start("phone.wait", ["seconds": 10]), queued = start("phone.home", [:])
+        try? await Task.sleep(for: .milliseconds(50))
+        let began = Date()
+        phone.cancel()
+        expectEqual(error(await waiting.value.body), "Stopped on the iPhone.", "stop interrupts")
+        expectEqual(error(await queued.value.body), "Stopped on the iPhone.", "stop drops waiting commands")
+        expect(!device.log.contains("home"), "a dropped command never runs")
+
+        let running = start("phone.wait", ["seconds": 0.3]), late = start("phone.home", [:])
+        try? await Task.sleep(for: .milliseconds(50))
+        phone.dropWaiting()
+        expect(ok(await running.value.body), "a lost connection lets the current command finish")
+        expect(!ok(await late.value.body), "a lost connection drops waiting commands")
+        expect(!device.log.contains("home"), "the dropped command never ran")
+        expect(ok(await phone.perform("phone.home", [:])), "new commands work after a drop")
+
+        device.onKey = { _ in device.frozen = true }
+        let sent = start("phone.key", ["key": "tab"])
+        for _ in 0..<200 where !device.frozen { try? await Task.sleep(for: .milliseconds(10)) }
+        phone.cancel()
+        let reply = await sent.value.body
+        expect(ok(reply) && (reply["payload"] as? [String: Any])?["done"] as? Bool == true, "stopping after the key was sent still reports it as done")
+        expect(-began.timeIntervalSinceNow < 1, "stop is immediate")
+    }
+}
+await run()
+finish("PhoneTests")

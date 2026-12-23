@@ -1,3 +1,11 @@
+# Muse Control All Devices
+
+Lets your own Muse account use your iPhone and Mac, with more devices to come. **Start with [Docs/muse.md](Docs/muse.md).**
+
+The original Skydive for iOS readme follows. It describes the ChatGPT version that this project grew from.
+
+---
+
 <div align="center">
   <img src="Docs/Brand/skydive.webp" width="100%" alt="Skydive for iOS — Control your iPhone by voice">
   <br><br>

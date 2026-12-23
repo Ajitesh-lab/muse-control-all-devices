@@ -5,12 +5,16 @@ src = Path('Rust/DeviceHubFFI/src')
 protocol = src / 'protocol.rs'
 text = protocol.read_text()
 anchor = """    let mut screen = open_screenshot_service(readiness, adapter, handshake).await?;
+    let began = tokio::time::Instant::now();
+    let last_input = std::sync::atomic::AtomicU64::new(0);
     let result = 'probe: loop {"""
 insert = """    let mut screen = open_screenshot_service(readiness, adapter, handshake).await?;
     // An adapter clone shares the authenticated tunnel. Keep the launch future
     // pinned across screenshots and drop it with the input loop on disconnect.
     let launches = quick_launch::serve(adapter.clone(), handshake.clone());
     tokio::pin!(launches);
+    let began = tokio::time::Instant::now();
+    let last_input = std::sync::atomic::AtomicU64::new(0);
     let result = 'probe: loop {"""
 select = "                _ = cancellation.changed() => break 'probe Ok(()),"
 if text.count(anchor) != 1 or text.count(select) != 1:
