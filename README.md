@@ -25,7 +25,7 @@ Some newer parts are not yet confirmed on real devices. [Docs/muse.md](Docs/muse
 
 ## Using it
 
-- **Mac:** press Control-Space and speak. A small glass pill shows a wave: green when Muse listens, indigo when it talks, blue when it works. Click the wave to talk, and again to turn the microphone off. The red square stops Muse, and so does pressing Escape twice.
+- **Mac:** press Control-Space and speak. A small glass pill shows a wave: green when Muse listens, indigo when it talks, blue when it works. Click the wave to start a call, and again to end it. The microphone button mutes you while the call goes on, and so does squeezing your AirPods. The red square stops Muse, and so does pressing Escape twice.
 - **iPhone:** open Skydive, tap the microphone and speak. The call goes on in every other app, and the Dynamic Island has a microphone button.
 
 ## Privacy and control

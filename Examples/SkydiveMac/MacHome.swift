@@ -34,6 +34,7 @@ struct MacHome: View {
                            lesson: session.lesson, taught: taught, history: session.history)
         if case .waiting(let reason) = session.link.state { face.detail = reason }
         face.talk = session.talk.state
+        face.isMuted = session.talk.isMuted
         face.caption = session.talk.isCaptionFresh ? session.talk.caption : ""
         face.isWorking = session.isWorking
         face.isNew = !hasStarted
@@ -48,6 +49,7 @@ struct MacHome: View {
         MacActions(
             start: { session.ask(talking: false) },
             talk: { session.toggleTalk() },
+            mute: { session.talk.toggleMute() },
             carryOn: { session.carryOn() },
             allowMicrophone: MacPermissions.askToHear,
             stop: { session.stop() },

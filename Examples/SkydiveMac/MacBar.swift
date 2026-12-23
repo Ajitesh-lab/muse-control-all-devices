@@ -14,7 +14,7 @@ struct MacMood: Equatable {
 
     init(_ face: MacFace) {
         let isWorking = face.isWorking
-        click = face.talk == .off ? "Click to talk (Control-Space)" : "Click to turn the microphone off (Control-Space)"
+        click = face.talk == .off ? "Click to talk (Control-Space)" : "Click to end the call (Control-Space)"
         isCaption = !face.caption.isEmpty && face.step == .running && !face.yours && face.talk != .connecting && (face.talk != .off || face.connected)
         (name, words, tone) = if face.step == .ready {
             if !face.canRead { ("Getting ready", "Getting ready…", .wait) }
@@ -24,12 +24,13 @@ struct MacMood: Equatable {
         } else if face.talk == .connecting || (face.talk == .off && !face.connected) {
             ("Connecting to Muse", face.detail, .wait)
         } else if isCaption {
-            (face.caption, face.caption, face.talk == .speaking ? .speak : isWorking || face.talk == .thinking ? .work : .listen)
+            (face.caption, face.caption, face.talk == .speaking ? .speak : isWorking || face.talk == .thinking ? .work : face.isMuted ? .rest : .listen)
         } else if isWorking || face.talk == .thinking {
             ("Muse is working", "", .work)
         } else {
             switch face.talk {
             case .speaking: ("Muse is talking", "", .speak)
+            case .listening where face.isMuted: ("Muted. Muse cannot hear you.", "Muted", .rest)
             case .listening: ("Listening", "", .listen)
             case .thinking, .connecting, .off: ("Muse can use this Mac. Its microphone is off.", "", .rest)
             }
@@ -37,7 +38,7 @@ struct MacMood: Equatable {
     }
 }
 
-/// The pill at the top of the screen. Each control does one thing: the wave talks, the square stops, the dots show more.
+/// The pill at the top of the screen. Each control does one thing: the wave starts and ends a call, the microphone mutes, the square stops, the dots show more.
 struct MacBar: View {
     let face: MacFace
     let act: MacActions
@@ -84,6 +85,11 @@ struct MacBar: View {
                 }
                 if showsIcons {
                     MacIcon(name: expanded ? "chevron.up" : "ellipsis", label: expanded ? "Show less" : "More", action: toggle).transition(.blurReplace)
+                }
+                // Never hidden during a call, so the user always sees whether Muse can hear them.
+                if face.talk != .off {
+                    MacIcon(name: face.isMuted ? "mic.slash.fill" : "mic.fill", label: face.isMuted ? "Unmute (or squeeze your AirPods)" : "Mute (or squeeze your AirPods)",
+                            tint: face.isMuted ? .orange : .primary, action: act.mute)
                 }
                 // Never hidden while Muse can use the Mac.
                 if isRunning { MacIcon(name: "stop.fill", label: "Stop everything (Escape twice)", tint: .red, action: act.stop) }

@@ -13,10 +13,15 @@ import Observation
     /// How often the user has spoken. Only ever goes up.
     @ObservationIgnored private(set) var timesHeard = 0
     private(set) var problem = ""
+    /// The call goes on, but Muse cannot hear the user.
+    private(set) var isMuted = false
     /// The user has to allow the microphone in Settings.
     private(set) var needsMicrophone = false
     @ObservationIgnored var onHeard: (() -> Void)?
     @ObservationIgnored let sound = MuseSound()
+    #if os(macOS)
+    @ObservationIgnored private let squeeze = MacMute()
+    #endif
     @ObservationIgnored private var call: MuseCall?
     @ObservationIgnored private var turn = 0
     @ObservationIgnored private var early = [Data]()
@@ -60,6 +65,10 @@ import Observation
         caption = ""; problem = ""; needsMicrophone = false
         early = []; isThinking = false; lastActivity = Date()
         silence()
+        mute(false)
+        #if os(macOS)
+        squeeze.start { [weak self] in self?.mute($0) }
+        #endif
         Task {
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
                 if turn == self.turn { needsMicrophone = true; end("Allow the microphone so Muse can hear you.") }
@@ -78,6 +87,21 @@ import Observation
 
     func stop() { end("") }
 
+    /// Only ever called when the user presses the button.
+    func toggleMute() {
+        mute(!isMuted)
+        #if os(macOS)
+        squeeze.tell(isMuted)
+        #endif
+    }
+
+    private func mute(_ muted: Bool) {
+        guard isOn, muted != isMuted else { return }
+        lastActivity = Date()
+        isMuted = muted
+        sound.isMuted = muted
+    }
+
     /// Silences Muse at once and lets the user speak.
     func interrupt(byVoice: Bool = false) {
         guard sound.isPlaying else { return }
@@ -92,6 +116,11 @@ import Observation
         guard isOn else { return }
         turn += 1
         sound.stop()
+        // Every call starts with the microphone on.
+        mute(false)
+        #if os(macOS)
+        squeeze.stop()
+        #endif
         call?.hangUp(); call = nil
         early = []
         silence()

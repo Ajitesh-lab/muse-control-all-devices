@@ -52,6 +52,8 @@
     var onInterrupt: (() -> Void)?
     var onTrouble: ((String) -> Void)?
     let meter = MuseMeter()
+    /// The call goes on, but Muse gets silence instead of the microphone.
+    var isMuted = false
     private(set) var isPlaying = false { didSet { if isPlaying != oldValue { onPlaying?(isPlaying) } } }
 
     private nonisolated static let rate = Double(MuseCallRules.sampleRate)
@@ -234,7 +236,14 @@
         isPlaying = false
     }
 
-    private func hear(_ frame: Data) {
+    func hear(_ frame: Data) {
+        if isMuted {
+            recent = []
+            ear.rest()
+            if !isPlaying { meter.rest() }
+            onFrame?(Data(count: frame.count))
+            return
+        }
         let level = Self.level(frame)
         if isPlaying {
             report.hear(level)

@@ -44,7 +44,22 @@ private struct Host: View {
     var paused = face(.listening, working: true, caption: "Hi"); paused.yours = true
     expect(MacMood(paused).words == "Paused" && !MacMood(paused).isCaption, "the user having the mouse comes first")
 
-    expect(MacMood(face(.off)).click.contains("to talk") && MacMood(face(.listening)).click.contains("microphone off"), "the wave says what a click does")
+    expect(MacMood(face(.off)).click.contains("to talk") && MacMood(face(.listening)).click.contains("end the call"), "the wave says what a click does")
+
+    // Mute
+    var muted = face(.listening); muted.isMuted = true
+    expect(MacMood(muted).words == "Muted" && MacMood(muted).tone == .rest, "the pill says when Muse cannot hear the user")
+    muted.talk = .speaking
+    expect(MacMood(muted).tone == .speak, "Muse can still talk while muted")
+    let sound = MuseSound(), voice = Data(repeating: 0x33, count: MuseCallRules.frameBytes)
+    var heard = [Data]()
+    sound.onFrame = { heard.append($0) }
+    sound.isMuted = true
+    sound.hear(voice)
+    expect(heard == [Data(count: voice.count)], "muted, Muse gets silence and the call stays open")
+    let talk = MuseTalk()
+    talk.toggleMute()
+    expect(!talk.isMuted, "there is nothing to mute without a call")
 
     // Place, as on a screen of 1920 by 1080
     let area = CGRect(x: 0, y: 0, width: 1920, height: 1050)

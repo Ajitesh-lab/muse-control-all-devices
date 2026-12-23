@@ -17,6 +17,8 @@ struct MacFace: Equatable {
     var taught = false
     var history = [MacSession.Entry]()
     var talk = MuseTalk.State.off
+    /// The call goes on, but Muse cannot hear the user.
+    var isMuted = false
     /// What Muse is saying right now.
     var caption = ""
     var isWorking = false
@@ -35,7 +37,7 @@ struct MacFace: Equatable {
 }
 
 struct MacActions {
-    var start = {}, talk = {}, carryOn = {}, allowMicrophone = {}, stop = {}, close = {}, cancel = {}, agree = {}, unlink = {}, teach = {}, copyCommand = {}, reopen = {}, askToSee = {}, askToControl = {}
+    var start = {}, talk = {}, mute = {}, carryOn = {}, allowMicrophone = {}, stop = {}, close = {}, cancel = {}, agree = {}, unlink = {}, teach = {}, copyCommand = {}, reopen = {}, askToSee = {}, askToControl = {}
     var meter: MuseMeter?
 }
 

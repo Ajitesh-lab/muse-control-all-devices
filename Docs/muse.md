@@ -30,7 +30,8 @@ Control-Space, or a click on the wave, starts a live voice call with the user's 
 - `MuseSound` runs the microphone and speaker with echo cancellation, so the user can talk over Muse. Without it, the microphone rests while Muse speaks.
 - `MuseTalk` reconnects a dropped call and keeps what was said while connecting. It stops after 5 quiet minutes or when the Mac is locked.
 - Escape twice stops everything. Moving the mouse while Muse works stops the action, until the user speaks again or lets go for 10 seconds without a call.
-- The pill shows only the wave at rest. Each control does one thing: the wave switches the microphone, the square stops everything, the dots show more. Do not add a second button for the microphone. Words appear when Muse talks or the user has to know something. Stop stays visible while Muse can use the Mac. `MuseTone` holds the colours for every device.
+- The pill shows only the wave at rest. Each control does one thing: the wave starts and ends a call, the microphone button mutes, the square stops everything, the dots show more. Words appear when Muse talks or the user has to know something. Stop stays visible while Muse can use the Mac. `MuseTone` holds the colours for every device.
+- Muting keeps the call open and sends Muse silence (`MuseSound.isMuted`). `MacMute` lets an AirPods squeeze do the same, through the mute gesture macOS offers during a call. Every call starts unmuted. Muse cannot press the button, because it may not use Skydive itself. The squeeze is not yet confirmed on a call.
 - Muse cannot press Control-Space, so it can never switch the microphone on itself.
 
 ## Talking on the iPhone
