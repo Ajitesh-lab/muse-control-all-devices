@@ -5,7 +5,10 @@ enum MuseCatalog {
     static let displayName = "Skydive iPhone"
 
     /// Without this, Muse looks only at its own permissions and says it has no access.
-    static let whenToUse = "Use this iPhone whenever the user asks for something you have no built-in access to but their phone can do, such as texting or messaging someone, reading or writing notes, reminders, checking an app or changing a setting. The user does not have to mention the iPhone or Skydive."
+    static let whenToUse = "Use this iPhone whenever the user asks for something you have no built-in access to but their phone can do, such as texting or messaging someone, reading or writing notes, reminders, checking an app or changing a setting. The user does not have to mention the iPhone or Skydive. Act at once, without saying what you are about to do. On a call, stay silent while you work, then say \"Done\" or give the answer in one short sentence, with no follow-up question."
+
+    /// Sent along with every result during a call, because that is when Muse decides what to say.
+    static let callReminder = "On a call: if there is more to do, do it now without speaking. If finished, say at most one short sentence. Ask only if you are stuck, or need a yes before sending, buying or deleting something. Never redo something that already worked. If an app is gone, the user closed it on purpose."
 
     private static func field(_ type: String, _ description: String) -> [String: Any] {
         ["type": type, "description": description]
@@ -19,6 +22,7 @@ enum MuseCatalog {
     static func commands() -> [String: Any] {
         let result = " Waits for the screen to settle, then returns its texts."
         let confirmed = field("boolean", "True only if the user asked for this exact action, or said yes after you described it.")
+        let again = field("boolean", "True only if the user has just asked for something a second time that you already did.")
         let place: [String: Any] = [
             "x": field("number", "Horizontal position, paired with y."),
             "y": field("number", "Vertical position, paired with x."),
@@ -32,9 +36,10 @@ enum MuseCatalog {
                                      required: ["to": field("string", "The contact's name, as the user said it, such as Mum."),
                                                 "text": field("string", "The exact message, \(MuseRequest.maximumTextLength) characters at most.")],
                                      optional: ["number": field("string", "Which number, such as mobile or work, if the contact has several."),
-                                                "confirmed": field("boolean", "True sends it. Use it if the user asked to send this message or said yes. Without it, the message is only prepared.")], seconds: 60),
+                                                "confirmed": field("boolean", "True sends it. Use it if the user asked to send this message or said yes. Without it, the message is only prepared."),
+                                                "again": again], seconds: 60),
             "phone.run": command("\(whenToUse) The fastest way to do anything with more than one step: send the whole list at once instead of one command at a time. Steps run in order and stop at the first problem. Each step is an object with command (open, tap, type, key, swipe, back, home, wait or expect) and the same fields as that command. Example: [{\"command\":\"open\",\"name\":\"Notes\"},{\"command\":\"tap\",\"label\":\"Shopping\"},{\"command\":\"type\",\"text\":\"milk\"}]." + result,
-                                 required: ["steps": field("string", "JSON list of 1 to \(MuseRequest.maximumSteps) steps.")], seconds: 90),
+                                 required: ["steps": field("string", "JSON list of 1 to \(MuseRequest.maximumSteps) steps.")], optional: ["again": again], seconds: 90),
             "phone.expect": command("Check that a text is on the screen, waiting a few seconds for it. As a step in phone.run, it stops the rest if the text is missing." + result,
                                     required: ["text": field("string", "Text to look for.")],
                                     optional: ["top": field("boolean", "Look only at the top, where a chat shows who it is with (default false).")], seconds: 20),
@@ -53,7 +58,7 @@ enum MuseCatalog {
                                               "from_x": field("number", "Start x."), "from_y": field("number", "Start y."),
                                               "to_x": field("number", "End x."), "to_y": field("number", "End y.")], seconds: 25),
             "phone.open": command("\(whenToUse) Start here. Opens an app by name using iPhone search. Check the returned texts to see that the right app opened.",
-                                  required: ["name": field("string", "Name under the app's icon.")], seconds: 45),
+                                  required: ["name": field("string", "Name under the app's icon.")], optional: ["again": again], seconds: 45),
             "phone.home": command("Go to the Home Screen." + result, seconds: 25),
             "phone.back": command("Swipe back from the left edge." + result, seconds: 25),
             "phone.wait": command("Wait for something to load." + result,
@@ -75,7 +80,7 @@ enum MuseCatalog {
 
     ## When to use it
     \(whenToUse)
-    Never answer that you have no access, or that Apple does not allow it, before trying here. You do not need a permission for each app, because you use the apps on screen. If the phone does not respond, ask the user to unlock it, open Skydive and tap Start session.
+    Never answer that you have no access, or that Apple does not allow it, before trying here. You do not need a permission for each app, because you use the apps on screen. If the phone does not respond, ask the user to unlock it, open Skydive and tap Talk to Muse.
 
     Example, "text mum I'm on my way": call `phone.message` once with `to` "mum", `text` "I'm on my way" and `confirmed=true`. The user already gave the person and the words, so do not ask again. If the words are not clear, ask first. Tell the user it was sent only if the answer says `sent=true`. In other chat apps, use one `phone.run`: open the app, tap the chat, `expect` the name with `top=true`, type the message, then check the returned texts and send it.
 
@@ -86,7 +91,7 @@ enum MuseCatalog {
     3. Prefer `label`. For icons without text, call `phone.screen` and tap by `x`, `y` from that image.
     4. `settled=false` means the screen was still moving. Use `phone.wait`, then look again.
     5. `private_screen=true` means the screen asks for a passcode, password or card. The user has to do that part.
-    6. If an action fails or its effect is unclear, look at the screen before repeating it. Never send a message twice.
+    6. If an action fails or its effect is unclear, look at the screen before repeating it. Never send a message twice. Something that worked is finished: if the app is gone later, the user closed it on purpose, so do not open it again.
     7. During a call, a floating Muse window may cover the app. If it is in the way, find its middle with `phone.screen`, then drag it to the right edge with `phone.swipe` (`to_x` 595, same y). It tucks away and the call goes on. Never press its end or close button.
 
     ## Rules

@@ -18,6 +18,8 @@
     <string>_remotepairing._tcp</string>
     <string>_remotepairing-manual-pairing._tcp</string>
   </array>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Skydive listens only while you talk to Muse. Your voice goes to your own Muse account.</string>
   <key>NSSupportsLiveActivities</key><true/>
   <key>NSSupportsLiveActivitiesFrequentUpdates</key><true/>
   <key>UILaunchScreen</key><dict/>

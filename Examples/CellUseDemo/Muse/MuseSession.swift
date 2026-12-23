@@ -119,6 +119,7 @@ import UserNotifications
     }
 
     let link = MuseLink()
+    let talk = MuseTalk()
     private(set) var active = false
     private(set) var ending = ""
     private(set) var history = [Entry]()
@@ -142,6 +143,7 @@ import UserNotifications
         // Nobody else reads this signal. Setting it keeps pictures of the screen out of the test recorder.
         model.liveFrameSignal = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1)).continuation
         activity.start()
+        SkydiveRemote.shared.onTalk = { [weak self] wanted in self?.setTalking(wanted) }
         link.onCommand = { [weak self] command, params in
             guard let self, self.active else { return ["ok": false, "error": "The session has ended."] }
             return await self.carryOut(command, params, phone)
@@ -164,9 +166,19 @@ import UserNotifications
         }
     }
 
+    /// The buttons in the app and the Dynamic Island, and the Action button. Nil switches it over.
+    func setTalking(_ wanted: Bool?) {
+        guard active else { return }
+        if wanted ?? !talk.isOn { talk.start(link) } else { talk.stop() }
+        showActivity()
+    }
+
     func stop(_ model: ProbeModel, reason: String = "") {
         guard active else { return }
         active = false
+        SkydiveRemote.shared.onTalk = nil
+        // Before the keep-alive sound, which lets go of the iPhone's sound.
+        talk.stop()
         ending = reason
         monitor?.cancel(); monitor = nil
         phone?.cancel(); phone = nil
@@ -185,7 +197,8 @@ import UserNotifications
         guard let title = Self.title(command) else { return await phone.perform(command, params) }
         let gap = finished.map { -$0.timeIntervalSinceNow }
         let entry = Entry(title: title, thinking: gap.flatMap { $0 < 90 ? $0 : nil })
-        defer { finished = Date() }
+        defer { finished = Date(); talk.noteActivity() }
+        talk.noteActivity()
         history = Array(([entry] + history).prefix(30))
         showActivity()
         let reply = await phone.perform(command, params)
@@ -194,10 +207,20 @@ import UserNotifications
             history[index].result = reply["ok"] as? Bool == true && !stopped ? .done : .refused
             history[index].seconds = -entry.date.timeIntervalSinceNow
         }
-        return reply
+        guard talk.isOn, var payload = reply["payload"] as? [String: Any] else { return reply }
+        payload["how_to_answer"] = MuseCatalog.callReminder
+        return reply.merging(["payload": payload]) { $1 }
     }
 
     private func showActivity() {
+        let voice: SkydiveAttributes.Voice = switch talk.state {
+        case .off: .off
+        case .connecting: .connecting
+        case .listening: .listening
+        case .thinking: .thinking
+        case .speaking: .speaking
+        }
+        activity.show(voice)
         if history.first?.result == .running, let note = SessionNote(.progress, history.first?.title) {
             activity.show(.feedback(note))
         } else { activity.show(link.state == .ready ? .sharing : .ready) }

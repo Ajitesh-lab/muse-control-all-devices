@@ -45,15 +45,19 @@ private struct Badge: View {
                     }
                 }
                 Spacer()
-                Image(systemName:"chevron.right").foregroundStyle(.secondary)
+                if context.state.sharingActive { TalkButton(voice:context.state.voice) }
             }.padding(18)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { Badge(size:40,turns:context.state.turns) }
+                DynamicIslandExpandedRegion(.trailing) {
+                    if context.state.sharingActive { TalkButton(voice:context.state.voice) }
+                }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(spacing:3) {
                         Text("Skydive").font(.headline)
-                        Text(context.state.title).font(.caption).foregroundStyle(.secondary)
+                        Text(context.state.voice == .off ? context.state.title : context.state.voice.title)
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
@@ -92,7 +96,9 @@ private struct Badge: View {
                     }
                     .accessibilityLabel(note.text)
                 } else if context.state.sharingActive {
-                    VoiceBars(levels:context.state.levels)
+                    Image(systemName:context.state.voice.symbol).font(.caption)
+                        .foregroundStyle(context.state.voice == .off ? Color.secondary : .cyan)
+                        .accessibilityLabel(context.state.voice.title)
                 } else if context.state.phase == .ready {
                     Image(systemName:"ellipsis")
                 } else {
@@ -116,23 +122,20 @@ private struct Badge: View {
     }
 }
 
-private struct VoiceBars: View {
-    let levels: [Int]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// Turns the microphone on or off from any app.
+private struct TalkButton: View {
+    let voice: SkydiveAttributes.Voice
     var body: some View {
-        HStack(spacing:2) {
-            ForEach(levels.indices,id:\.self) { i in
-                let taper = 1 - CGFloat(abs(i-2))*0.16
-                Capsule()
-                    .fill(LinearGradient(colors:[Color(red:0.72,green:0.98,blue:1),.cyan,.blue],
-                                         startPoint:.top,endPoint:.bottom))
-                    .frame(width:3,height:3+CGFloat(levels[i])*2*taper)
-            }
+        if voice == .off {
+            Button(intent:StartTalkingIntent()) { label("mic.fill",.blue) }
+                .buttonStyle(.plain).accessibilityLabel("Talk to Muse")
+        } else {
+            Button(intent:StopTalkingIntent()) { label("mic.slash.fill",.red) }
+                .buttonStyle(.plain).accessibilityLabel("Stop talking")
         }
-        .frame(width:27,height:20)
-        .animation(reduceMotion ? nil : .easeOut(duration:0.12),value:levels)
-        .accessibilityElement(children:.ignore)
-        .accessibilityLabel("Microphone level")
-        .accessibilityValue("\(levels.max() ?? 0) of 8")
+    }
+    private func label(_ symbol: String,_ color: Color) -> some View {
+        Image(systemName:symbol).font(.body.weight(.semibold)).foregroundStyle(.white)
+            .frame(width:44,height:44).background(color,in:Circle())
     }
 }

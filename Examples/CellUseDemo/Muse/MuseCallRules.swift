@@ -17,6 +17,8 @@ struct MuseReplyGate {
     private var flushPlaying = false, flushWaiting = false
     private var wordsFenced = false
     private var wordSources = [String]()
+    /// The answer Muse is still working on, which an interruption cancels.
+    private(set) var openReply: String?
 
     var isConfirmed: Bool { confirmedTurn }
     var isHolding: Bool { fenced && item != nil && !blocked && !confirmedTurn }
@@ -29,7 +31,22 @@ struct MuseReplyGate {
     private func has(_ states: State...) -> Bool { ids.values.contains { states.contains($0) } }
     private mutating func replace(_ states: [State], with target: State) { ids = ids.mapValues { states.contains($0) ? target : $0 } }
 
+    /// The app heard the user before Muse did. Nothing more is played until Muse hears them too, or `reopen`.
+    mutating func bargeIn() -> String? {
+        let reply = openReply
+        interrupt()
+        return reply
+    }
+
+    /// Muse never heard anyone, so it was only a noise. New answers may play again. True if that was so.
+    mutating func reopen() -> Bool {
+        guard fenced, item == nil else { return false }
+        fenced = false; wordsFenced = false
+        return true
+    }
+
     private mutating func interrupt(_ next: String? = nil) {
+        openReply = nil
         fenced = true; wordsFenced = true
         ids = ids.mapValues { _ in .stale }
         item = next
@@ -71,6 +88,9 @@ struct MuseReplyGate {
         case "response.created":
             wordsFenced = false
             wordSources = []
+            openReply = Self.identifier((event["response"] as? [String: Any])?["id"]) ?? openReply
+        case "response.done", "response.cancelled":
+            if let openReply, Self.identifier((event["response"] as? [String: Any])?["id"]) == openReply { self.openReply = nil }
         default: break
         }
     }
@@ -187,6 +207,15 @@ struct MuseCallRules {
         return actions
     }
 
+    /// Silences Muse at once. Returns the answer to cancel, if Muse is still making one.
+    mutating func bargeIn() -> (actions: [Action], cancel: String?) {
+        let reply = gate.bargeIn()
+        var actions = [Action]()
+        applyFlush(&actions)
+        return (actions + [.thinking(false)], reply)
+    }
+    mutating func reopen() -> Bool { gate.reopen() }
+
     private mutating func applyFlush(_ actions: inout [Action]) {
         let flush = gate.takeFlush()
         if flush.playing { actions.append(.flush) }
@@ -217,6 +246,32 @@ struct MuseCallRules {
               sound.count.isMultiple(of: 2), sound.count <= maximumAudio else { throw MuseCallError.invalid }
         return sound
     }
+}
+
+/// Notices the user talking over Muse, from how loud the microphone is. Some of Muse's own voice always comes
+/// back through it, so this learns how loud that is and waits for something clearly louder that lasts.
+struct MuseEar {
+    private static let learning = 6, window = 7, needed = 5
+    private static let margin = 0.17, step = 0.1, ceiling = 0.75
+    private var echo = 0.0, frames = 0
+    private var recent = [Bool]()
+    private(set) var minimum = 0.33
+
+    /// One 40 ms piece while Muse is talking. True when the user has clearly started to talk.
+    mutating func hears(_ level: Double) -> Bool {
+        frames += 1
+        let isLoud = level > max(minimum, echo + Self.margin)
+        echo += (level - echo) * (frames <= Self.learning ? 0.3 : level > echo ? 0.06 : 0.04)
+        guard frames > Self.learning else { return false }
+        recent = Array((recent + [isLoud]).suffix(Self.window))
+        guard recent.count(where: { $0 }) >= Self.needed else { return false }
+        recent = []
+        return true
+    }
+    /// Muse stopped talking. What was learned about the echo stays.
+    mutating func rest() { recent = [] }
+    /// It was a noise, not the user, so be harder to convince.
+    mutating func wasWrong() { minimum = min(minimum + Self.step, Self.ceiling) }
 }
 
 /// Joins pieces of the stream into one JSON object per line.

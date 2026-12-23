@@ -49,7 +49,7 @@ struct MacMood: Equatable {
 struct MacWave: View {
     let mood: MacMood
     let isLive: Bool
-    let meter: MacMeter?
+    let meter: MuseMeter?
     @Environment(\.accessibilityReduceMotion) private var still
 
     private static let shape: [Double] = [0.55, 0.85, 1, 0.8, 0.5]

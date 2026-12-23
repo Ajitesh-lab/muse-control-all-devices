@@ -107,6 +107,7 @@ do { // Texting
     expectEqual(check("Mum", [at("iMessage", 0.15, 0.553)], "hi"), .wrongText, "empty field")
     expectEqual(MuseDraft.check(names: ["Mum"], text: "hi", texts: [at("Mum", 0.4, 0.1), at("hi", 0.15, 0.553)], buttons: []), .wrongText, "no send button")
 }
+expect(MuseCatalog.whenToUse.contains("stay silent") && MuseCatalog.callReminder.contains("need a yes before sending"), "quiet on a call, but still asks before sending")
 expect(MuseCatalog.guide.contains(MuseCatalog.whenToUse), "the guide says when to use the iPhone")
 do {
     func allowed(_ x: Double, _ y: Double, _ texts: [MuseText], confirmed: Bool = false) -> Bool {

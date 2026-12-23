@@ -46,6 +46,7 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
     /// The screen just before the last input. Shows whether that input has had an effect yet.
     private var before: MuseFrame?
     private var typedLast = false
+    private var repeats = MuseRepeats()
     /// A shorter drag would act as a tap and skip the checks for taps.
     private static let minimumDrag = 40.0
     /// Where apps show the name of the open chat or page.
@@ -67,6 +68,7 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
         let request: MuseRequest
         do { request = try MuseRequest.parse(command, params) }
         catch { return Self.failure(error) }
+        let again = params["again"] as? Bool == true
         let previous = last
         let limit = MuseCatalog.timeout(command) / 3
         let arrived = ContinuousClock.now
@@ -80,7 +82,7 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
                 try Task.checkCancellation()
                 self.current = id
                 defer { self.current = nil }
-                return MuseReply(["ok": true, "payload": try await self.run(request)])
+                return MuseReply(["ok": true, "payload": try await self.runOnce(request, again: again)])
             } catch { return MuseReply(Self.failure(error)) }
         }
         running[id] = work
@@ -107,6 +109,19 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
     }
 
     // MARK: - Commands
+
+    private func runOnce(_ request: MuseRequest, again: Bool) async throws -> [String: Any] {
+        if !again, let note = repeats.note(for: request) {
+            return try await result(since: Date()).merging(["already_done": true, "note": note]) { $1 }
+        }
+        var payload = try await run(request)
+        repeats.finished(request, payload)
+        if case .open(let name) = request {
+            payload["opened"] = name
+            payload["note"] = "\(name) was opened, so this is finished. If it is gone later, the user closed it. Do not open it again."
+        }
+        return payload
+    }
 
     private func run(_ request: MuseRequest) async throws -> [String: Any] {
         switch request {

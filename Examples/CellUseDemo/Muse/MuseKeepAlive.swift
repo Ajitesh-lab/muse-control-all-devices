@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 
 /// iOS suspends apps that leave the screen. Playing silence keeps this one running
-/// so it can answer Muse. It never uses the microphone and mixes with other audio.
+/// so it can answer Muse. It does not use the microphone and mixes with other audio.
 @MainActor final class MuseKeepAlive {
     private var player: AVAudioPlayer?
     private var observers = [any NSObjectProtocol]()
@@ -30,9 +30,7 @@ import Foundation
     func check() { if let player, !player.isPlaying { try? play() } }
 
     private func play() throws {
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-        try session.setActive(true)
+        try MuseAudioSession.activate()
         let next = try AVAudioPlayer(data: Self.silence)
         next.numberOfLoops = -1
         guard next.play() else { throw MuseFailure("Skydive couldn’t stay awake in the background.") }

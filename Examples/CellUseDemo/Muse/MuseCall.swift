@@ -8,6 +8,8 @@ import Foundation
     enum End: Equatable { case hungUp, goodbye, lost, refused }
 
     private static let readyLimit = 25.0, goodbyeLimit = 3.0
+    /// Muse normally notices the user within a second.
+    private static let noticeLimit = 3.0
     private let lease: MuseLease
     private let onAction: @MainActor (MuseCallRules.Action) -> Void
     private let started = Date()
@@ -86,6 +88,18 @@ import Foundation
     func speak(_ sound: Data) {
         guard isReady, !isHeld, !sound.isEmpty, sound.count <= MuseCallRules.frameBytes else { return }
         write(["type": "input_audio_buffer.append", "audio": sound.base64EncodedString(), "send_timestamp_ms": Int(Date().timeIntervalSince1970 * 1000)])
+    }
+
+    /// The user is talking over Muse. Calls `falseAlarm` if Muse then hears nobody.
+    func interrupt(falseAlarm: @escaping @MainActor () -> Void) {
+        guard isReady else { return }
+        let (actions, reply) = rules.bargeIn()
+        actions.forEach(onAction)
+        if let reply { write(["type": "response.cancel", "response_id": reply]) }
+        Task {
+            try? await Task.sleep(for: .seconds(Self.noticeLimit))
+            if end == nil, rules.reopen() { falseAlarm() }
+        }
     }
 
     func hangUp() { finish(.hungUp) }

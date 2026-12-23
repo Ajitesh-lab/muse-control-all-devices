@@ -32,7 +32,7 @@ import Observation
     @ObservationIgnored private var awake: (any NSObjectProtocol)?
     @ObservationIgnored private var stopKey: MacHotKey?
     @ObservationIgnored private var watch: MacUserWatch?
-    let talk = MacTalk()
+    let talk = MuseTalk()
     /// The user took the mouse. Muse keeps its hands off until they speak, press the button, or have let go for a while.
     private(set) var isYours = false
     /// The user has to agree once before Muse may use this Mac.

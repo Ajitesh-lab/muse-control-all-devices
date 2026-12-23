@@ -20,9 +20,20 @@ import Foundation
     }
 
     func show(_ phase: SkydiveAttributes.Phase) {
-        guard state.phase != phase, let current else { return }
+        guard state.phase != phase else { return }
         state.phase = phase
         state.turns += 1
+        update()
+    }
+
+    func show(_ voice: SkydiveAttributes.Voice) {
+        guard state.voice != voice else { return }
+        state.voice = voice
+        update()
+    }
+
+    private func update() {
+        guard let current else { return }
         let next = state, previous = updates
         updates = Task {
             await previous?.value

@@ -93,6 +93,44 @@ do { // Lines
     var long = MuseLines()
     expect((try? long.feed(Data(repeating: 65, count: 1024 * 1024 + 1))) == nil, "a line has a limit")
 }
+do { // The app hears the user first
+    var rules = ready()
+    _ = try? rules.receive(["type": "response.created", "response": ["id": "r1"]])
+    _ = try? rules.receive(sound(voice, "a"))
+    let cut = rules.bargeIn()
+    expect(cut.actions == [.flush, .thinking(false)] && cut.cancel == "r1", "Muse is silenced and its answer cancelled")
+    expectEqual(try? rules.receive(sound(voice, "a")), [], "the rest of it stays silent")
+    expectEqual(try? rules.receive(words("old")), [], "and so do its words")
+    _ = try? rules.receive(started("i1"))
+    expect(!rules.reopen(), "Muse heard the user, so it was no false alarm")
+    _ = try? rules.receive(turn("i1"))
+    expectEqual(try? rules.receive(sound(other, "b")), [.play(other)], "the new answer plays")
+    rules = ready()
+    _ = try? rules.receive(["type": "response.created", "response": ["id": "r1"]])
+    _ = try? rules.receive(["type": "response.done", "response": ["id": "r1"]])
+    _ = try? rules.receive(sound(voice, "a"))
+    expect(rules.bargeIn().cancel == nil, "a finished answer needs no cancelling")
+    expect(rules.reopen(), "only a noise")
+    expectEqual(try? rules.receive(sound(voice, "a")), [], "what was cut off stays off")
+    expectEqual(try? rules.receive(sound(other, "b")), [.play(other)], "but Muse is not muted for good")
+}
+do { // Telling the user from Muse's own echo
+    func trigger(_ ear: inout MuseEar, _ levels: [Double]) -> Int? { levels.firstIndex { ear.hears($0) } }
+    func echo(_ loud: Double, _ count: Int) -> [Double] { (0..<count).map { max(0, loud + 0.07 * sin(Double($0) * 1.7)) } }
+    var ear = MuseEar()
+    expectEqual(trigger(&ear, echo(0.08, 500)), nil, "a quiet echo is not the user")
+    let talking = trigger(&ear, echo(0.6, 25))
+    expect((talking ?? 99) <= 6, "the user is noticed within a quarter of a second")
+    ear = MuseEar(); _ = trigger(&ear, echo(0.08, 50))
+    expect(trigger(&ear, echo(0.45, 25)) != nil, "a soft voice too")
+    ear = MuseEar(); _ = trigger(&ear, echo(0.08, 50))
+    expectEqual(trigger(&ear, [0.9, 0.8, 0.1, 0.1, 0.1, 0.1, 0.9, 0.1, 0.1, 0.1]), nil, "a knock is not")
+    ear = MuseEar()
+    expectEqual(trigger(&ear, echo(0.5, 500)), nil, "nor is a loud echo from the speaker")
+    expect(trigger(&ear, echo(0.85, 25)) != nil, "but a louder voice over it is")
+    ear = MuseEar(); for _ in 0..<9 { ear.wasWrong() }
+    expect(ear.minimum <= 0.75, "it never becomes deaf")
+}
 do { // Taking the Mac back
     var hands = MacGestures()
     expect(!hands.escape(at: 10) && hands.escape(at: 10.4), "Escape twice stops")

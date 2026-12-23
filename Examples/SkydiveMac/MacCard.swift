@@ -16,7 +16,7 @@ struct MacFace: Equatable {
     var lesson = MacSession.Lesson.idle
     var taught = false
     var history = [MacSession.Entry]()
-    var talk = MacTalk.State.off
+    var talk = MuseTalk.State.off
     var caption = ""
     /// The user moved the mouse, so Muse keeps its hands off.
     var yours = false
@@ -25,7 +25,7 @@ struct MacFace: Equatable {
 
 struct MacActions {
     var start = {}, talk = {}, carryOn = {}, allowMicrophone = {}, stop = {}, close = {}, cancel = {}, agree = {}, unlink = {}, teach = {}, copyCommand = {}, reopen = {}, askToSee = {}, askToControl = {}
-    var meter: MacMeter?
+    var meter: MuseMeter?
 }
 
 /// The floating panel: a glass card for setting up, and a slim glass bar for everything after that.

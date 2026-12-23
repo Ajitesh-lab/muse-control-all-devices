@@ -2,17 +2,17 @@ import AVFoundation
 import Observation
 
 /// Talking with Muse out loud. The microphone is on only between `start` and `stop`.
-@MainActor @Observable final class MacTalk {
+@MainActor @Observable final class MuseTalk {
     enum State: Equatable { case off, connecting, listening, thinking, speaking }
 
     private(set) var state = State.off
     /// What Muse is saying.
     private(set) var caption = ""
     private(set) var problem = ""
-    /// The user has to allow the microphone in System Settings.
+    /// The user has to allow the microphone in Settings.
     private(set) var needsMicrophone = false
     @ObservationIgnored var onHeard: (() -> Void)?
-    @ObservationIgnored let sound = MacSound()
+    @ObservationIgnored let sound = MuseSound()
     @ObservationIgnored private var call: MuseCall?
     @ObservationIgnored private var turn = 0
     @ObservationIgnored private var early = [Data]()
@@ -25,11 +25,17 @@ import Observation
     private static let linkLimit = 25.0
     private static let retries = [0.3, 1, 2, 4]
     private static let captionLimit = 600
+    #if os(macOS)
+    private static let retryHint = "Press \(MacHotKey.Kind.talk.label) to try again."
+    #else
+    private static let retryHint = "Tap Talk to Muse to try again."
+    #endif
 
     var isOn: Bool { state != .off }
 
     init() {
         sound.onFrame = { [weak self] in self?.speak($0) }
+        sound.onInterrupt = { [weak self] in self?.interrupt(byVoice: true) }
         sound.onPlaying = { [weak self] _ in self?.refresh() }
         sound.onTrouble = { [weak self] in self?.end($0) }
     }
@@ -47,7 +53,7 @@ import Observation
                 return
             }
             guard turn == self.turn else { return }
-            do throws(MacSound.Failure) { try sound.start() } catch { end(error.message); return }
+            do throws(MuseSound.Failure) { try sound.start() } catch { end(error.message); return }
             await keepCalling(link, turn)
         }
         Task { await watchQuiet(turn) }
@@ -55,7 +61,14 @@ import Observation
 
     func stop() { end("") }
 
-    /// Muse did something on the Mac, so the user is still there.
+    /// Silences Muse at once and lets the user speak.
+    func interrupt(byVoice: Bool = false) {
+        guard sound.isPlaying else { return }
+        lastActivity = Date()
+        call?.interrupt { [weak self] in if byVoice { self?.sound.wasNoise() } }
+    }
+
+    /// Muse did something on this device, so the user is still there.
     func noteActivity() { lastActivity = Date() }
 
     private func end(_ reason: String) {
@@ -104,7 +117,7 @@ import Observation
                 isFresh = true
                 lease = await link.freshLease()
             case .lost:
-                guard attempt < Self.retries.count else { return end("The call dropped. Press \(MacHotKey.Kind.talk.label) to try again.") }
+                guard attempt < Self.retries.count else { return end("The call dropped. \(Self.retryHint)") }
                 sound.flush()
                 try? await Task.sleep(for: .seconds(Self.retries[attempt]))
                 attempt += 1
@@ -143,7 +156,9 @@ import Observation
         while turn == self.turn {
             try? await Task.sleep(for: .seconds(2))
             guard turn == self.turn else { return }
+            #if os(macOS)
             if MacPermissions.isLocked { return end("Stopped listening because the Mac was locked.") }
+            #endif
             if Date().timeIntervalSince(lastActivity) > Self.quietLimit { return end("Stopped listening after 5 quiet minutes.") }
         }
     }

@@ -152,7 +152,7 @@ import Foundation
         let (device, phone) = fresh()
         func send(_ params: [String: Any] = [:]) async -> [String: Any] {
             device.log = []
-            let reply = await phone.perform("phone.message", ["to": "mum", "text": "I am on my way"].merging(params) { $1 })
+            let reply = await phone.perform("phone.message", ["to": "mum", "text": "I am on my way", "again": true].merging(params) { $1 })
             return reply["payload"] as? [String: Any] ?? reply
         }
         func show(_ title: String, _ text: String) { device.labels = [(title, 0.5, 0.1), (text, 0.4, 0.55)]; device.arrow = (0.91, 0.55, 48) }
@@ -197,7 +197,7 @@ import Foundation
         expect(device.typed.isEmpty && device.log.last?.hasPrefix("tap 0.1 ") == true || device.log.last?.hasPrefix("tap 0.2 ") == true, "taps an icon that is on the Home Screen: \(device.log)")
         device.labels = [("Maps", 0.6, 0.5)]
         device.results = [("Notes", 0.5, 0.2)]
-        expect(ok(await phone.perform("phone.open", ["name": "Notes"])), "search opens an app that is elsewhere")
+        expect(ok(await phone.perform("phone.open", ["name": "Notes", "again": true])), "search opens an app that is elsewhere")
         expectEqual(device.typed, "Notes", "searches by name")
         expectEqual(device.log.last, "enter", "opens the result")
         device.log = []; device.outsideApp = false; device.installed = ["Settings", "Chase"]
@@ -324,6 +324,44 @@ import Foundation
         let reply = await sent.value.body
         expect(ok(reply) && (reply["payload"] as? [String: Any])?["done"] as? Bool == true, "stopping after the key was sent still reports it as done")
         expect(-began.timeIntervalSinceNow < 1, "stop is immediate")
+    }
+    do { // Not doing things twice
+        func body(_ reply: [String: Any]) -> [String: Any] { reply["payload"] as? [String: Any] ?? [:] }
+        let (device, phone) = fresh()
+        device.installed = ["TikTok", "Notes"]
+        let first = body(await phone.perform("phone.open", ["name": "TikTok"]))
+        expect(first["opened"] as? String == "TikTok" && first["already_done"] == nil, "says plainly that it opened")
+        let second = await phone.perform("phone.open", ["name": "tiktok"])
+        expect(ok(second) && body(second)["already_done"] as? Bool == true, "an app the user closed stays closed")
+        expect(body(await phone.perform("phone.run", ["steps": #"[{"command":"open","name":"TikTok"}]"#]))["already_done"] as? Bool == true, "also as a single step")
+        expectEqual(device.log, ["launch TikTok"], "it was opened once")
+        _ = await phone.perform("phone.open", ["name": "TikTok", "again": true])
+        expectEqual(device.log.count, 2, "unless the user asks again")
+        _ = await phone.perform("phone.open", ["name": "Notes"])
+        _ = await phone.perform("phone.open", ["name": "TikTok"])
+        expectEqual(device.log.suffix(2), ["launch Notes", "launch TikTok"], "going back to an earlier app is fine")
+        let swipe = ["steps": #"[{"command":"swipe","direction":"down"}]"#]
+        _ = await phone.perform("phone.run", swipe)
+        expect(body(await phone.perform("phone.run", swipe))["already_done"] == nil, "scrolling twice is fine")
+        let failed = await phone.perform("phone.open", ["name": "Chase"])
+        let retried = await phone.perform("phone.open", ["name": "Chase"])
+        expect(!ok(failed) && !ok(retried), "something that failed is not called done")
+    }
+    do { // What counts as a repeat, and for how long
+        var repeats = MuseRepeats()
+        let now = Date(), hello = MuseRequest.message(to: "Mum", number: nil, text: "Hello", confirmed: true)
+        repeats.finished(hello, ["sent": false], at: now)
+        expect(repeats.note(for: hello, at: now) == nil, "a message that was only prepared can still be sent")
+        repeats.finished(hello, ["sent": true], at: now)
+        repeats.finished(.open("Notes"), [:], at: now)
+        expect(repeats.note(for: hello, at: now + 10) != nil, "the same message is not sent twice, even after another app")
+        expect(repeats.note(for: .message(to: "Mum", number: nil, text: "Hello!", confirmed: true), at: now + 10) == nil, "other words are a new message")
+        expect(repeats.note(for: hello, at: now + 100) == nil && repeats.note(for: .open("Notes"), at: now + 100) == nil, "only for a short while")
+        expect(repeats.note(for: .open("Notes"), at: now + 10) != nil, "an open is remembered")
+        repeats.finished(.home, [:], at: now)
+        expect(repeats.note(for: .open("Notes"), at: now + 10) == nil, "Muse left the app itself, so it may come back")
+        repeats.finished(hello, ["sent": "unclear"], at: now + 200)
+        expect(repeats.note(for: hello, at: now + 210) != nil, "an unclear send is not repeated")
     }
 }
 await run()
