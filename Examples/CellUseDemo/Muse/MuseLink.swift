@@ -4,6 +4,12 @@ import Observation
 import UIKit
 #endif
 
+/// What is needed to reach the user's Muse computer right now.
+struct MuseLease {
+    let computer: String, token: String
+    let record: MusePairingRecord
+}
+
 /// Keeps this device reachable from the user's Muse account while a session is on.
 @MainActor @Observable final class MuseLink {
     enum State: Equatable { case off, connecting, ready, waiting(String), relink }
@@ -18,6 +24,8 @@ import UIKit
     @ObservationIgnored private var record: MusePairingRecord?
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var channel: MuseChannel?
+    /// Set while this device is connected, so a voice call can reach the same Muse.
+    @ObservationIgnored private(set) var lease: MuseLease?
     @ObservationIgnored private let api = MuseAPI()
     @ObservationIgnored private let profile: MuseProfile
 
@@ -55,6 +63,13 @@ import UIKit
     /// Posts a message in the user's own Muse chat. Only for something they chose to send.
     func say(_ message: String) async -> Bool { await channel?.say(message) ?? false }
 
+    /// Asks Muse again, for when the last one is no longer accepted.
+    func freshLease() async -> MuseLease? {
+        guard let record, case .found(let computers) = await api.computers(record),
+              let choice = MuseVMSelector.select(from: computers, preferred: record.preferred_vm_id) else { return nil }
+        return MuseLease(computer: choice.sessionId, token: choice.vm.vmAuthToken, record: record)
+    }
+
     func connect() {
         guard loop == nil, linked else { return }
         loop = Task { [weak self] in await self?.keepConnected() }
@@ -63,6 +78,7 @@ import UIKit
     func disconnect() {
         loop?.cancel(); loop = nil
         channel?.close(); channel = nil
+        lease = nil
         state = .off
     }
 
@@ -142,6 +158,7 @@ import UIKit
     private func open(_ computer: String, _ token: String, _ record: MusePairingRecord,
                       ready: @escaping @MainActor () -> Void) async -> MuseChannel.Outcome {
         let next = MuseChannel(profile: profile, computer: computer, token: token, record: record, onReady: { [weak self] in
+            self?.lease = MuseLease(computer: computer, token: token, record: record)
             self?.state = .ready
             ready()
         }, onCommand: { [weak self] command, params in
@@ -153,6 +170,7 @@ import UIKit
         // A later session has its own channel and its own commands.
         if channel === next {
             channel = nil
+            lease = nil
             onConnectionLost?()
         }
         return outcome

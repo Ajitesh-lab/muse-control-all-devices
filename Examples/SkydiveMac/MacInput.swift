@@ -11,7 +11,13 @@ import Foundation
     ]
     private static let failed = MuseFailure("macOS did not accept the input.")
     /// Not combined with keys the user is holding.
-    private static let source = CGEventSource(stateID: .privateState)
+    private static let source: CGEventSource? = {
+        let source = CGEventSource(stateID: .privateState)
+        source?.userData = mark
+        return source
+    }()
+    /// Tells Muse's input from the user's own.
+    nonisolated static let mark: Int64 = 0x534B_5944 // "SKYD"
 
     /// Where a character is on the user's keyboard, since Q and A swap places on some.
     private static func code(_ character: String) -> (code: Int, shift: Bool)? {

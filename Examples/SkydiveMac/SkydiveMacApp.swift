@@ -17,10 +17,17 @@ import SwiftUI
     let session = MacSession()
     private lazy var panel = MacPanel(session: session)
 
+    private lazy var talkKey = MacHotKey(.talk) { [weak self] in
+        self?.show()
+        self?.session.toggleTalk()
+    }
+
     func show() { panel.show() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         session.stepAside = { [weak self] in self?.panel.stepAside($0) ?? false }
+        // With another app on the same shortcut, the microphone button still works.
+        _ = talkKey.start()
         show()
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { show(); return false }
@@ -35,10 +42,11 @@ private struct MacMenu: View {
 
     var body: some View {
         Text(session.active ? (session.link.state == .ready ? "Muse can use this Mac" : "Connecting to Muse…") : "Muse cannot use this Mac")
-        if session.active { Button("Stop (\(MacStopKey.label))") { session.stop() } }
+        if session.active { Button("Stop (\(MacHotKey.Kind.stop.label))") { session.stop() } }
         Divider()
-        // Starting happens in the panel, where the user sees what they agree to.
-        Button(session.active ? "Show Skydive" : "Open Skydive to Start…", action: show)
+        // The panel opens too, so the user sees that the microphone is on.
+        Button(session.talk.isOn ? "Stop Listening" : "Talk to Muse") { show(); session.toggleTalk() }
+        Button("Show Skydive", action: show)
         Button("Quit Skydive") { NSApplication.shared.terminate(nil) }
     }
 }

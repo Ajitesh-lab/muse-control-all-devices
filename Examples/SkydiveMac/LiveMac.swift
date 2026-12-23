@@ -12,6 +12,9 @@ import ScreenCaptureKit
     var stepAside: ((CGPoint) -> Bool)?
     /// Set to false the moment the user stops.
     var isActive = true
+    /// The user is using the mouse themself.
+    var isYours = false
+    private lazy var marker = MacMarker()
     private var woken = [pid_t: [String]]()
     private var apps: (at: Date, list: [(app: MacApp, url: URL)])?
     private var display: CGRect { CGDisplayBounds(CGMainDisplayID()) }
@@ -20,6 +23,7 @@ import ScreenCaptureKit
 
     var blocker: String? {
         guard isActive else { return "The session has ended." }
+        if isYours { return "The user just took the mouse back. Stop, do not try again, and wait until they ask for something." }
         if MacPermissions.isLocked || CGDisplayIsAsleep(CGMainDisplayID()) != 0 { return "The Mac is locked or its screen is off. The user has to unlock it." }
         guard MacPermissions.canControl, MacPermissions.canSee else { return "Skydive is missing a macOS permission. The user has to open Skydive on the Mac." }
         return nil
@@ -46,6 +50,8 @@ import ScreenCaptureKit
             guard let id = item[kCGWindowNumber] as? UInt32, let pid = item[kCGWindowOwnerPID] as? pid_t, let layer = item[kCGWindowLayer] as? Int, layer >= 0,
                   (item[kCGWindowAlpha] as? Double ?? 1) > 0, let bounds = item[kCGWindowBounds] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            // Skydive's own click marker lets every click through.
+            if pid == getpid(), layer == MacMarker.level.rawValue { return nil }
             return Window(id: id, pid: pid, owner: item[kCGWindowOwnerName] as? String ?? "", layer: layer, frame: frame, title: item[kCGWindowName] as? String ?? "")
         }
     }
@@ -130,7 +136,34 @@ import ScreenCaptureKit
         return !id.hasPrefix("com.apple.WebKit.") && id != "com.apple.appkit.xpc.openAndSavePanelService"
     }
 
-    func makeRoom(at point: CGPoint) -> Bool { stepAside?(place(point)) ?? false }
+    func makeRoom(at point: CGPoint) -> Bool {
+        marker.hide()
+        return stepAside?(place(point)) ?? false
+    }
+
+    /// Slides the pointer over, slowing down at the end, with a ring where it will click.
+    func glide(to point: CGPoint, _ front: MacFront) async throws {
+        let end = place(point)
+        // Crossing other menu items on the way would open them instead.
+        guard !isMenuOpen(front), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let start = CGEvent(source: nil)?.location else {
+            return try post(.move(point))
+        }
+        defer { marker.hide() }
+        let distance = hypot(end.x - start.x, end.y - start.y), time = min(0.12 + distance / 9000, 0.28)
+        if distance > 2 {
+            marker.aim(end)
+            let began = CACurrentMediaTime()
+            while true {
+                let part = (CACurrentMediaTime() - began) / time
+                guard part < 1 else { break }
+                if let blocker { throw MuseFailure(blocker) }
+                let eased = 1 - pow(1 - part, 3)
+                try MacInput.move(CGPoint(x: start.x + (end.x - start.x) * eased, y: start.y + (end.y - start.y) * eased))
+                try await Task.sleep(for: .seconds(1.0 / 120))
+            }
+        }
+        try post(.move(point))
+    }
 
     func element(at point: CGPoint) -> MacElement? {
         MacAccess.hit(place(point)).map { hit in
@@ -188,7 +221,9 @@ import ScreenCaptureKit
         if let blocker { throw MuseFailure(blocker) }
         switch event {
         case .move(let point): try MacInput.move(place(point))
-        case let .click(point, button): try MacInput.click(place(point), button)
+        case let .click(point, button):
+            try MacInput.click(place(point), button)
+            marker.ripple(place(point))
         case .text(let text): try MacInput.text(text)
         case .key(let combo): try MacInput.key(combo)
         case let .scroll(point, direction, pages):
@@ -251,9 +286,31 @@ import ScreenCaptureKit
         }
     }
 
+    private func usable() -> [NSRunningApplication] {
+        NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && $0.processIdentifier != getpid() && !MacGuard.isBlockedApp(bundle: $0.bundleIdentifier ?? "", name: $0.localizedName ?? "")
+        }
+    }
+
+    func openApps() -> [String] { usable().compactMap(\.localizedName).sorted() }
+
+    func bringForward(_ preferred: Int32?) -> Bool {
+        // Windows are listed from front to back.
+        let shown = Self.windows().filter { $0.layer == 0 && $0.frame.width >= 100 && $0.frame.height >= 60 && $0.frame.intersects(display) }.map(\.pid)
+        let apps = usable().filter { shown.contains($0.processIdentifier) }
+        let next = apps.first { $0.processIdentifier == preferred } ?? shown.lazy.compactMap { pid in apps.first { $0.processIdentifier == pid } }.first
+        guard let next, let place = next.bundleURL else { return false }
+        let settings = NSWorkspace.OpenConfiguration()
+        settings.activates = true
+        settings.promptsUserIfNeeded = false
+        NSWorkspace.shared.openApplication(at: place, configuration: settings, completionHandler: nil)
+        return true
+    }
+
     /// Leaves other apps as they were.
     func finish() {
         isActive = false
+        marker.hide()
         woken.forEach(MacAccess.restore)
         woken = [:]
     }
@@ -277,6 +334,7 @@ import ScreenCaptureKit
         _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
         open("Privacy_Accessibility")
     }
+    static func askToHear() { open("Privacy_Microphone") }
     private static func open(_ pane: String) {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(url) }
     }

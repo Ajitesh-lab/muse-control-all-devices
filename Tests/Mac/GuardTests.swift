@@ -207,4 +207,24 @@ for text in [MacCatalog.whenToUse, MacCatalog.lesson] {
 expect(MacCatalog.guide.utf8.count <= 4096, "Muse accepts guides up to 4096 bytes")
 expect((1...128).contains(MacCatalog.modelName.count) && MacCatalog.modelName.allSatisfy { $0.isASCII && $0 != "\"" && $0 != "\\" }, "a model name Muse accepts")
 expect(parse("mac.screen") == .screen(image: false) && parse("mac.screen", #"{"include_image":true}"#) == .screen(image: true), "the picture is optional")
+let newTab = MacRequest.open(name: "Google Chrome", url: nil, newTab: true)
+for url in ["", " ", "about:blank", "chrome://newtab/", "chrome://newtab"] {
+    expect(parse("mac.open", "{\"name\":\"Google Chrome\",\"url\":\"\(url)\",\"new_tab\":true}") == newTab, "a new tab with address \"\(url)\"")
+}
+expect(parse("mac.open", #"{"name":"Google Chrome","url":"chrome://newtab"}"#) == newTab, "a new tab by its address alone")
+expect(parse("mac.open", #"{"name":"","new_tab":true}"#) == .open(name: nil, url: nil, newTab: true), "a new tab in the usual browser")
+for url in ["chrome://settings", "about:config", "file:///etc/passwd"] { expect(parse("mac.open", "{\"url\":\"\(url)\",\"new_tab\":true}") == nil, "\(url) stays closed") }
+expect(MacCatalog.whenToUse.contains("one short sentence") && MacCatalog.lesson.contains("one short sentence"), "Muse keeps it short on a call")
+expect(MacCatalog.whenToUse.contains("extension") && MacCatalog.lesson.contains("extension"), "Muse does not ask for an extension")
+// Too much hidden is a fault as well
+let video = chrome("Best wallet 2026 | bank robbery | passwords explained", "https://www.youtube.com/watch?v=1")
+expect(MacGuard.refusal(video) == nil, "a video's title is not a bank")
+expect(!MacGuard.isPrivate([text("Forgot password? How hackers get in", 0.5, 0.5), text("Password", 0.5, 0.6)], video), "nor are the words around it")
+expect(MacGuard.isPrivate([text("mgst_abcdefghijklmnop", 0.5, 0.5)], video), "a key is, anywhere")
+for address in ["https://accounts.google.com/signin", "http://www.youtube.com/", "https://youtube.com.evil.net/", "https://www.reddit.com/login", "https://www.netflix.com/password"] {
+    expect(MacGuard.isPrivate([text("Enter your password", 0.5, 0.5)], chrome("Page", address)), "a sign-in page stays private: \(address)")
+}
+expect(MacGuard.refusal(chrome("Online banking", "https://www.santander.co.uk/")) != nil, "a bank that is not on the list")
+expect(!MacGuard.isPrivate([text("The article says you should never enter your password on a page that you reached from an email", 0.5, 0.5)], chrome("News", "https://example.com/")), "a sentence about passwords")
+expect(!MacGuard.isPrivate([text("claude.ai", 0.3, 0.05)], chrome("News", "https://example.com/")), "a bookmark is not the page")
 finish("Mac GuardTests")

@@ -13,7 +13,7 @@ identity=${SKYDIVE_MAC_IDENTITY:-$(security find-identity -v -p codesigning | gr
 
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 swiftc -O -swift-version 6 -parse-as-library -target arm64-apple-macosx26.0 -module-name SkydiveMac \
-  Examples/CellUseDemo/Muse/{MuseNoise,MusePairing,MuseAPI,MuseChannel,MuseLink,MuseVault,MuseScreen,MuseCommands}.swift \
+  Examples/CellUseDemo/Muse/{MuseNoise,MusePairing,MuseAPI,MuseChannel,MuseCall,MuseCallRules,MuseLink,MuseVault,MuseScreen,MuseCommands}.swift \
   Runtime/Sources/PhoneProbeCore/ScreenMatch.swift Examples/SkydiveMac/*.swift -o "$app/Contents/MacOS/SkydiveMac"
 
 icon="$out/Skydive.iconset"; rm -rf "$icon"; mkdir -p "$icon"
@@ -26,7 +26,7 @@ iconutil -c icns "$icon" -o "$app/Contents/Resources/Skydive.icns"; rm -rf "$ico
 cp Examples/SkydiveMac/Info.plist "$app/Contents/Info.plist"
 plutil -replace SkydiveSource -string "$root" "$app/Contents/Info.plist"
 cp NOTICE LICENSE "$app/Contents/Resources/"
-codesign --force --options runtime --timestamp=none --sign "$identity" "$app"
+codesign --force --options runtime --timestamp=none --entitlements Examples/SkydiveMac/SkydiveMac.entitlements --sign "$identity" "$app"
 codesign --verify --strict "$app"
 echo "Built $app"
 

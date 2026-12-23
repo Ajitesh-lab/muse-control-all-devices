@@ -16,6 +16,13 @@ let ownBundle = Bundle.main.bundleIdentifier ?? "com.skydive.mac"
     var apps = [MacApp(bundle: "com.apple.Notes", name: "Notes", isBrowser: false), MacApp(bundle: "com.google.Chrome", name: "Google Chrome", isBrowser: true),
                 MacApp(bundle: "com.apple.Terminal", name: "Terminal", isBrowser: false), MacApp(bundle: "com.sneaky", name: "Chase", isBrowser: false)]
     var defaultBrowser: MacApp? { apps[1] }
+    var behind: MacApp?
+    func bringForward(_ preferred: Int32?) -> Bool {
+        guard let behind else { return false }
+        log.append("bring \(behind.name)"); bundle = behind.bundle; name = behind.name; pid += 1
+        return true
+    }
+    func openApps() -> [String] { ["Google Chrome", "Notes"] }
     var onCapture: (() -> Void)?, onPost: ((MacEvent) -> Void)?, comesToFront = true
     private var cache: (String, CGImage)?
 
@@ -89,6 +96,8 @@ let ownBundle = Bundle.main.bundleIdentifier ?? "com.skydive.mac"
     var isReady = false
     for _ in 0..<5 where !isReady { isReady = (try? await MuseScreen.texts(in: MuseFrame(image: sample, receivedAt: Date(), portrait: true)))?.isEmpty == false }
     expect(isReady, "macOS can read text at all")
+    let quick = (try? MuseScreen.read(sample, .fast)) ?? []
+    expect(["General", "Send"].allSatisfy { name in quick.contains { $0.text == name } }, "the backup reader reads the same words: \(quick.map(\.text))")
     do { // Reading
         let (device, pilot) = fresh()
         let reply = await pilot.perform("mac.screen", ["include_image": true]), body = payload(reply)
@@ -167,6 +176,7 @@ let ownBundle = Bundle.main.bundleIdentifier ?? "com.skydive.mac"
         device.menuOpen = false; device.problem = "unknown page"; device.captures = 0
         let body = payload(await pilot.perform("mac.screen", [:]))
         expect(body["private_screen"] as? Bool == true && device.captures == 0, "an unknown page is not read")
+        expect((body["next"] as? String)?.contains("mac.open") == true, "Muse hears that the rest of the Mac still works")
         let late = Task { @MainActor in try? await Task.sleep(for: .milliseconds(80)); device.problem = nil }
         expect(ok(await pilot.perform("mac.key", ["keys": "tab"])), "waits for the browser")
         await late.value
@@ -193,6 +203,20 @@ let ownBundle = Bundle.main.bundleIdentifier ?? "com.skydive.mac"
         device.onCapture = { device.address = "https://www.paypal.com/" }
         let body = payload(await pilot.perform("mac.screen", [:]))
         expect(body["private_screen"] as? Bool == true && body["data_base64"] == nil, "a bank page that appears while the picture is taken")
+    }
+    do { // An app that is off limits is in front, with another one behind it
+        let (device, pilot) = fresh()
+        device.bundle = "com.anthropic.claudefordesktop"; device.name = "Claude"; device.behind = device.apps[0]
+        let body = payload(await pilot.perform("mac.screen", [:]))
+        expect(body["app"] as? String == "Notes" && body["private_screen"] == nil && device.log == ["bring Notes"], "Muse sees the app behind it \(body)")
+        expectEqual(body["other_open_apps"] as? [String], ["Google Chrome"], "and what else is open")
+        device.bundle = "com.anthropic.claudefordesktop"; device.name = "Claude"; device.log = []; device.secure = true
+        expect(payload(await pilot.perform("mac.screen", [:]))["private_screen"] as? Bool == true && device.log.isEmpty, "a password field still keeps Muse out")
+        device.secure = false; device.behind = nil; device.captures = 0
+        let hidden = payload(await pilot.perform("mac.screen", [:]))
+        expect(hidden["private_screen"] as? Bool == true && hidden["open_apps"] != nil && device.captures == 0, "with nothing behind it, it stays unseen")
+        device.bundle = "com.apple.Notes"; device.name = "Notes"; device.behind = device.apps[1]; device.isBrowser = true; device.address = "https://secure.chase.com"
+        expect(payload(await pilot.perform("mac.screen", [:]))["private_screen"] as? Bool == true && device.log.isEmpty, "a bank page is not skipped over")
     }
     do { // Opening
         let (device, pilot) = fresh()

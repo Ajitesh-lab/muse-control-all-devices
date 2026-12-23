@@ -48,22 +48,32 @@ enum MuseScreen {
 
     static func texts(in frame: MuseFrame) async throws -> [MuseText] {
         try await Task.detached(priority: .userInitiated) {
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = false
-            // iOS sometimes has to prepare its text model again, and the first read can fail meanwhile.
-            do { try VNImageRequestHandler(cgImage: frame.image, options: [:]).perform([request]) }
+            do { return try read(frame.image, .accurate) }
             catch {
+                #if os(macOS)
+                // macOS can clear the accurate model's files while the app runs. It then fails until the app is
+                // reopened, but the fast reader needs none of them.
+                return try read(frame.image, .fast)
+                #else
+                // iOS sometimes has to prepare its text model again, and the first read can fail meanwhile.
                 try await Task.sleep(for: .seconds(1))
-                try VNImageRequestHandler(cgImage: frame.image, options: [:]).perform([request])
+                return try read(frame.image, .accurate)
+                #endif
             }
-            return (request.results ?? []).compactMap { item -> MuseText? in
-                guard let best = item.topCandidates(1).first, best.confidence >= 0.3 else { return nil }
-                let box = item.boundingBox
-                return MuseText(text: String(best.string.prefix(300)),
-                                box: CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height))
-            }.sorted { ($0.box.minY, $0.box.minX) < ($1.box.minY, $1.box.minX) }
         }.value
+    }
+
+    static func read(_ image: CGImage, _ level: VNRequestTextRecognitionLevel) throws -> [MuseText] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = level
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return (request.results ?? []).compactMap { item -> MuseText? in
+            guard let best = item.topCandidates(1).first, best.confidence >= 0.3 else { return nil }
+            let box = item.boundingBox
+            return MuseText(text: String(best.string.prefix(300)),
+                            box: CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height))
+        }.sorted { ($0.box.minY, $0.box.minX) < ($1.box.minY, $1.box.minX) }
     }
 
     static func jpeg(_ frame: MuseFrame, space: MuseSpace) async -> Data? {

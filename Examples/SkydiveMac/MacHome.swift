@@ -5,8 +5,7 @@ struct MacHome: View {
     let session: MacSession
     let close: () -> Void
     let resized: (CGSize) -> Void
-    @AppStorage("muse.consent.v1") private var consent = false
-    @AppStorage("muse.taught.v1") private var taught = false
+    @AppStorage("muse.taught.v2") private var taught = false
     @State private var canSee = MacPermissions.canSee
     @State private var canControl = MacPermissions.canControl
     @State private var newLink: MusePairingRecord?
@@ -16,7 +15,7 @@ struct MacHome: View {
     var body: some View {
         MacCard(face: face, act: actions)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { resized($0) }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .task { await watch() }
             .task { await session.prepare() }
             .onChange(of: session.lesson) { if session.lesson == .sent { taught = true } }
@@ -32,19 +31,27 @@ struct MacHome: View {
         var face = MacFace(step: step, connected: session.active && session.link.state == .ready, canRead: session.canRead, canSee: canSee, canControl: canControl,
                            lesson: session.lesson, taught: taught, history: session.history)
         if case .waiting(let reason) = session.link.state { face.detail = reason }
-        face.problem = !linkProblem.isEmpty && step == .link ? linkProblem : session.active ? "" : session.ending
-        face.question = newLink != nil ? .use(account: account) : question
+        face.talk = session.talk.state
+        face.caption = session.talk.caption
+        face.yours = session.isYours
+        face.needsMicrophone = session.talk.needsMicrophone
+        face.problem = !linkProblem.isEmpty && step == .link ? linkProblem : !session.talk.problem.isEmpty ? session.talk.problem : session.active ? "" : session.ending
+        face.question = newLink != nil ? .use(account: account) : session.needsConsent ? .start : question
         return face
     }
 
     private var actions: MacActions {
         MacActions(
-            start: { if consent { begin() } else { question = .start } },
+            start: { session.ask(talking: false) },
+            talk: { session.toggleTalk() },
+            carryOn: { session.carryOn() },
+            allowMicrophone: MacPermissions.askToHear,
             stop: { session.stop() },
             close: close,
             cancel: {
                 if newLink != nil { MacStagedLink.discard(); newLink = nil }
                 question = nil
+                session.answer(false)
             },
             agree: agree,
             unlink: { question = .unlink },
@@ -55,7 +62,8 @@ struct MacHome: View {
             },
             reopen: reopen,
             askToSee: MacPermissions.askToSee,
-            askToControl: MacPermissions.askToControl)
+            askToControl: MacPermissions.askToControl,
+            meter: session.talk.sound.meter)
     }
 
     private func agree() {
@@ -66,18 +74,9 @@ struct MacHome: View {
             self.newLink = nil
             return
         }
-        switch question {
-        case .start: consent = true; begin()
-        case .unlink: session.link.forget()
-        case .use, nil: break
-        }
+        if session.needsConsent { session.answer(true); return }
+        if question == .unlink { session.link.forget() }
         question = nil
-    }
-
-    /// Gives the front back to the app the user was in, so Muse starts there.
-    private func begin() {
-        session.start()
-        if session.active, NSApplication.shared.isActive { NSApplication.shared.hide(nil) }
     }
 
     private var account: String {

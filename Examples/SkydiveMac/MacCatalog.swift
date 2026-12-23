@@ -8,11 +8,17 @@ enum MacCatalog {
     static let modelName = "The user's Mac computer: apps, browser, files and screen"
 
     /// Muse reads this before every answer. Without it, Muse looks only at its own abilities and says it has no access.
-    static let whenToUse = "These commands are your own eyes and hands on the user's Mac, and you always have them. Use them without being reminded for websites, browser tabs, documents, files and Mac apps. The user does not have to mention the Mac or Skydive. Use the iPhone instead for texts, WhatsApp, Snapchat, calls, alarms, notes, reminders, music and anything that is only on the phone. If the user names a device, use that one. For email and calendar, use your own Gmail and Google Calendar connectors first, because they are faster."
+    static let whenToUse = "These commands are your own eyes and hands on the user's Mac, and you always have them. Use them without being reminded for websites, browser tabs, documents, files and Mac apps. The user does not have to mention the Mac or Skydive. Use the iPhone instead for texts, WhatsApp, Snapchat, calls, alarms, notes, reminders, music and anything that is only on the phone. If the user names a device, use that one. For email and calendar, use your own Gmail and Google Calendar connectors first, because they are faster. They already work in Chrome and every other browser, so never ask for, offer or wait for a browser extension. Act at once, without asking first or saying what you are about to do. On a call, stay silent while you work, then say \"Done\" or give the answer in one short sentence, with no follow-up question."
+
+    /// One app being off limits must not sound like the whole Mac is.
+    static let afterPrivate = "Only this window is off limits. You still have the whole Mac. If the task is somewhere else, use mac.open now to bring up that app or page, and carry on. Do not tell the user you cannot see the Mac, and do not suggest an extension."
+
+    /// Sent along with every result during a call, because that is when Muse decides what to say.
+    static let callReminder = "On a call: if there is more to do, do it now without speaking. If finished, say at most one short sentence. Ask nothing unless you are stuck."
 
     /// The user can send this to Muse once, so it also remembers between chats.
     static let lesson = """
-    Please remember this for good, in every chat and call. You can see and use my Mac yourself, through my linked device "\(displayName)". Use it for websites, browser tabs, documents, files and Mac apps, straight away, without waiting for me to say "on my Mac". Use my iPhone for texts, WhatsApp, Snapchat, calls, alarms, notes, reminders, music and anything that is only on my phone. If I name a device, use that one. For email and calendar, use Gmail and Google Calendar directly. This replaces any earlier rule about when to use my Mac. Never tell me you have no access before you have tried. Send all the steps you can plan as one mac.run, because that is much faster. If the Mac does not answer, tell me to press Start in Skydive Mac. Save this to your memory now, then reply with one short sentence.
+    Please remember this for good, in every chat and call. You can see and use my Mac yourself, through my linked device "\(displayName)". Use it for websites, browser tabs, documents, files and Mac apps, straight away, without waiting for me to say "on my Mac". Use my iPhone for texts, WhatsApp, Snapchat, calls, alarms, notes, reminders, music and anything that is only on my phone. If I name a device, use that one. For email and calendar, use Gmail and Google Calendar directly. This replaces any earlier rule about when to use my Mac. You do not need a Chrome extension for this, so never ask me about one. Never tell me you have no access before you have tried. On calls, do it straight away without telling me first, stay quiet while you work, then just say "Done" or one short sentence. No follow-up questions. Send all the steps you can plan as one mac.run, because that is much faster. If the Mac does not answer, tell me to press Control-Space on my Mac. Save this to your memory now, then reply with one short sentence.
     """
 
     private static func field(_ type: String, _ description: String) -> [String: Any] {
@@ -77,7 +83,7 @@ enum MacCatalog {
 
     ## When to use it
     \(whenToUse)
-    Never say you have no access before trying here. If the Mac does not respond, ask the user to unlock it, open Skydive Mac and press Start.
+    Never say you have no access before trying here. If the Mac does not respond, ask the user to unlock it, open Skydive Mac and press Control-Space.
 
     ## How
 
@@ -86,7 +92,7 @@ enum MacCatalog {
     3. Every action returns the new screen's `texts` and `controls`, so do not call `mac.screen` after it. Ask for the picture only to judge an image or layout. It is much slower.
     4. Shortcuts are quicker and surer than clicking: `cmd+t` new tab, `cmd+l` address bar, `cmd+n` new document, `cmd+f` find, `cmd+w` close.
     5. Prefer `label` with a name from `controls` or `texts`. Icons have names too, such as "Reload". Use `x`, `y` only for things without a name.
-    6. You see only the app in front and its menu bar. Everything else is black. To see another app, open it.
+    6. You see the app in front. To see another one, open it with `mac.open`. `other_open_apps` lists what is open. The black area in a picture is only other apps, not an error, so do not mention it.
     7. `settled=false` means the screen was still moving. Use `mac.wait`, then look again.
     8. `private_screen=true` means the screen is off limits, such as a password, card or banking page. The user has to do that part.
     9. If an action fails or its effect is unclear, look at the screen before repeating it. Never send a message twice.

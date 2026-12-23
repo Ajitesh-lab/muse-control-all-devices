@@ -1,41 +1,5 @@
 import AppKit
-import Carbon.HIToolbox
 import Observation
-
-/// Control+Option+Command+Period stops Muse from anywhere, whichever app is in front.
-@MainActor final class MacStopKey {
-    static let label = "Control-Option-Command-Period"
-    private var key: EventHotKeyRef?
-    private var handler: EventHandlerRef?
-    private let action: @MainActor () -> Void
-
-    init(action: @escaping @MainActor () -> Void) { self.action = action }
-
-    /// False when macOS or another app already uses the shortcut.
-    func start() -> Bool {
-        guard key == nil else { return true }
-        var kind = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let me = Unmanaged.passUnretained(self).toOpaque()
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
-            guard let context else { return noErr }
-            let owner = Unmanaged<MacStopKey>.fromOpaque(context).takeUnretainedValue()
-            MainActor.assumeIsolated { owner.action() }
-            return noErr
-        }, 1, &kind, me, &handler)
-        let id = EventHotKeyID(signature: 0x534B_5944, id: 1) // "SKYD"
-        guard RegisterEventHotKey(UInt32(kVK_ANSI_Period), UInt32(controlKey | optionKey | cmdKey), id, GetApplicationEventTarget(), 0, &key) == noErr else {
-            stop()
-            return false
-        }
-        return true
-    }
-
-    func stop() {
-        if let key { UnregisterEventHotKey(key) }
-        if let handler { RemoveEventHandler(handler) }
-        key = nil; handler = nil
-    }
-}
 
 /// A user-started period in which the linked Muse account can see and use this Mac.
 @MainActor @Observable final class MacSession {
@@ -47,6 +11,8 @@ import Observation
         /// How long the Mac took, and how long Muse took to ask for it after the step before.
         var seconds: Double?
         var thinking: Double?
+        /// Why it was not done. Shown only here on the Mac, when the user opens the list.
+        var reason = ""
         enum Result { case running, done, refused }
     }
 
@@ -64,7 +30,67 @@ import Observation
     @ObservationIgnored private var pilot: MacPilot?
     @ObservationIgnored private var monitor: Task<Void, Never>?
     @ObservationIgnored private var awake: (any NSObjectProtocol)?
-    @ObservationIgnored private var stopKey: MacStopKey?
+    @ObservationIgnored private var stopKey: MacHotKey?
+    @ObservationIgnored private var watch: MacUserWatch?
+    let talk = MacTalk()
+    /// The user took the mouse. Muse keeps its hands off until they speak, press the button, or have let go for a while.
+    private(set) var isYours = false
+    /// The user has to agree once before Muse may use this Mac.
+    private(set) var needsConsent = false
+    @ObservationIgnored private var wantsTalk = false
+    @ObservationIgnored private var startsWhenReady = false
+    @ObservationIgnored private var letGo: Task<Void, Never>?
+    private static let consent = "muse.consent.v1"
+    /// Without a call, Muse may go on this long after the last movement, because the user may be asking from their phone.
+    private static let letGoAfter = 10.0
+
+    /// The microphone button and its shortcut. Only ever called when the user presses one of them.
+    func toggleTalk() {
+        if talk.isOn { talk.stop() } else { ask(talking: true) }
+    }
+
+    func ask(talking: Bool) {
+        wantsTalk = talking
+        guard UserDefaults.standard.bool(forKey: Self.consent) else { needsConsent = true; return }
+        begin()
+    }
+
+    func answer(_ agreed: Bool) {
+        guard needsConsent else { return }
+        needsConsent = false
+        guard agreed else { return }
+        UserDefaults.standard.set(true, forKey: Self.consent)
+        begin()
+    }
+
+    /// Gives the front back to the app the user was in, so Muse starts there.
+    private func begin() {
+        guard canRead else { startsWhenReady = true; return }
+        start()
+        guard active else { return }
+        if NSApplication.shared.isActive { NSApplication.shared.hide(nil) }
+        guard wantsTalk else { return }
+        carryOn()
+        talk.onHeard = { [weak self] in self?.carryOn() }
+        talk.start(link)
+    }
+
+    private func takeOver() {
+        guard active, isYours || history.first?.result == .running else { return }
+        isYours = true
+        mac?.isYours = true
+        letGo?.cancel()
+        letGo = Task { [weak self] in
+            repeat { do { try await Task.sleep(for: .seconds(Self.letGoAfter)) } catch { return } } while self?.talk.isOn == true
+            self?.carryOn()
+        }
+    }
+
+    func carryOn() {
+        letGo?.cancel()
+        isYours = false
+        mac?.isYours = false
+    }
 
     /// Reads a small made-up picture, never the screen.
     func prepare() async {
@@ -81,18 +107,20 @@ import Observation
             try? await Task.sleep(for: .seconds(2))
         }
         canRead = true
+        if startsWhenReady { startsWhenReady = false; begin() }
     }
 
-    /// Only ever called from a button the user presses.
-    func start() {
+    private func start() {
         guard !active, canRead, link.linked else { return }
         guard MacPermissions.canSee, MacPermissions.canControl else { ending = "Allow both permissions first."; return }
-        let stopKey = MacStopKey { [weak self] in self?.stop(reason: "Stopped with \(MacStopKey.label)") }
+        let stopKey = MacHotKey(.stop) { [weak self] in self?.stop() }
         guard stopKey.start() else {
-            ending = "Another app uses the stop shortcut \(MacStopKey.label). Close that app and try again."
+            ending = "Another app uses the stop shortcut \(MacHotKey.Kind.stop.label). Close that app and try again."
             return
         }
         self.stopKey = stopKey
+        watch = MacUserWatch(onEscapeTwice: { [weak self] in self?.stop() }, onMove: { [weak self] in self?.takeOver() })
+        watch?.start()
         let mac = LiveMac(), pilot = MacPilot(device: mac)
         self.mac = mac
         self.pilot = pilot
@@ -133,6 +161,9 @@ import Observation
         // First, so nothing more reaches the Mac even while the rest is being cleaned up.
         active = false
         mac?.isActive = false
+        watch?.stop(); watch = nil
+        carryOn()
+        talk.stop()
         pilot?.cancel(); pilot = nil
         mac?.finish(); mac = nil
         ending = reason
@@ -150,15 +181,19 @@ import Observation
         guard let title = Self.title(command) else { return await pilot.perform(command, params) }
         let gap = finished.map { -$0.timeIntervalSinceNow }
         let entry = Entry(title: title, thinking: gap.flatMap { $0 < 90 ? $0 : nil })
-        defer { finished = Date() }
+        defer { finished = Date(); talk.noteActivity() }
+        talk.noteActivity()
         history = Array(([entry] + history).prefix(30))
         let reply = await pilot.perform(command, params)
         if let index = history.firstIndex(where: { $0.id == entry.id }) {
-            let stopped = (reply["payload"] as? [String: Any])?["stopped_at"] != nil
+            let payload = reply["payload"] as? [String: Any], stopped = payload?["stopped_at"] != nil
+            history[index].reason = payload?["why"] as? String ?? reply["error"] as? String ?? (stopped ? payload?["reason"] as? String : nil) ?? ""
             history[index].result = reply["ok"] as? Bool == true && !stopped ? .done : .refused
             history[index].seconds = -entry.date.timeIntervalSinceNow
         }
-        return reply
+        guard talk.isOn, var payload = reply["payload"] as? [String: Any] else { return reply }
+        payload["how_to_answer"] = MacCatalog.callReminder
+        return reply.merging(["payload": payload]) { $1 }
     }
 
     /// What the user sees. Never include typed text or anything read from the screen.

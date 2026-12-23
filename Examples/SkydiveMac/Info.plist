@@ -12,5 +12,6 @@
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>So you can talk to Muse. Your voice goes to your own Muse account, only while the bar is listening.</string>
 <key>SkydiveSource</key><string></string>
 </dict></plist>

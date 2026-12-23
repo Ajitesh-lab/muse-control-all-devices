@@ -3,10 +3,10 @@ import SwiftUI
 
 /// Floats over other apps without taking the keyboard from them.
 @MainActor final class MacPanel: NSPanel {
-    private static let place = "panel.topRight"
+    private static let place = "panel.topCenter"
 
     init(session: MacSession) {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 384, height: 200), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 476, height: 200), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         title = MacCatalog.displayName
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -36,17 +36,17 @@ import SwiftUI
     private var isFitting = false
     private func remember() {
         guard !isFitting, !isAside else { return }
-        UserDefaults.standard.set(NSStringFromPoint(NSPoint(x: frame.maxX, y: frame.maxY)), forKey: Self.place)
+        UserDefaults.standard.set(NSStringFromPoint(NSPoint(x: frame.midX, y: frame.maxY)), forKey: Self.place)
     }
 
-    /// Grows and shrinks from its top right corner, and always stays on a screen.
+    /// Grows and shrinks from the middle of its top edge, and always stays on a screen.
     private func fit(_ size: CGSize) {
         guard size.width > 1, size.height > 1 else { return }
         let saved = UserDefaults.standard.string(forKey: Self.place).map(NSPointFromString)
         let screen = NSScreen.screens.first { screen in saved.map { screen.frame.insetBy(dx: -1, dy: -1).contains($0) } ?? false } ?? NSScreen.screens.first
         guard let area = screen?.visibleFrame else { return }
-        let corner = isAside ? NSPoint(x: frame.maxX, y: frame.maxY) : saved ?? NSPoint(x: area.maxX, y: area.maxY)
-        let x = min(max(corner.x - size.width, area.minX), area.maxX - size.width), y = max(min(corner.y, area.maxY) - size.height, area.minY)
+        let corner = isAside ? NSPoint(x: frame.midX, y: frame.maxY) : saved ?? NSPoint(x: area.midX, y: area.maxY)
+        let x = min(max(corner.x - size.width / 2, area.minX), area.maxX - size.width), y = max(min(corner.y, area.maxY) - size.height, area.minY)
         isFitting = true
         setFrame(NSRect(origin: NSPoint(x: x, y: y), size: size), display: true)
         isFitting = false

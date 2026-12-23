@@ -103,16 +103,29 @@ enum MacGuard {
             return MuseFailure("A password field is active on the Mac. The user has to do this part, or close the app that is asking for a password.")
         }
         if isBlockedApp(bundle: front.bundle, name: front.name) { return blockedApp }
-        if front.titles.contains(where: { contains(blockedTitles, in: $0) }) { return blockedPage }
+        let isMedia = showsMedia(front)
+        if !isMedia, front.titles.contains(where: { contains(blockedTitles, in: $0) }) { return blockedPage }
         if let problem = front.problem { return MuseFailure(problem) }
         if front.isBrowser {
-            if front.titles.contains(where: { contains(["bank", "banking"], in: $0) }) { return blockedPage }
+            if !isMedia, front.titles.contains(where: { contains(["bank", "banking"], in: $0) }) { return blockedPage }
             if let address = front.address, isBlockedAddress(address) { return blockedPage }
         }
         if front.bundle == "com.apple.systempreferences", front.titles.contains(where: { !freePanes.contains(clean($0)) }) {
             return MuseFailure("Security and account settings are off limits. The user has to change those.")
         }
         return nil
+    }
+
+    /// Places full of other people's words, where a video called "Best wallets" is not a wallet. Their sign-in pages have other addresses.
+    private static let mediaHosts: Set<String> = [
+        "youtube.com", "music.youtube.com", "google.com", "google.co.uk", "news.google.com", "bing.com", "duckduckgo.com", "reddit.com", "x.com", "twitter.com",
+        "tiktok.com", "netflix.com", "open.spotify.com", "twitch.tv", "imdb.com", "bbc.co.uk", "bbc.com", "theguardian.com", "en.wikipedia.org", "wikipedia.org",
+    ]
+    private static func showsMedia(_ front: MacFront) -> Bool {
+        guard front.isBrowser, let parts = front.address.flatMap(URLComponents.init(string:)), parts.scheme?.lowercased() == "https", let host = parts.host?.lowercased(),
+              mediaHosts.contains(host.hasPrefix("www.") ? String(host.dropFirst(4)) : host) else { return false }
+        let path = parts.path.lowercased()
+        return !["login", "signin", "account", "password", "settings", "pay"].contains(where: path.contains)
     }
 
     private static func isBlockedHost(_ raw: String) -> Bool {
@@ -175,20 +188,24 @@ enum MacGuard {
 
     /// Screens that ask for or show a password, card or key. Nothing of them leaves the Mac.
     static func isPrivate(_ texts: [MuseText], _ front: MacFront) -> Bool {
-        if MuseGuard.isSecretScreen(texts) { return true }
+        let isMedia = showsMedia(front)
+        // A sentence about passwords is not a form that asks for one.
+        let short = isMedia ? [] : texts.filter { MuseGuard.words($0.text).count <= 10 }
+        if MuseGuard.isSecretScreen(short) || short.contains(where: { ["password", "passcode"].contains(clean($0.text)) || contains(secretPhrases, in: $0.text) }) { return true }
         return texts.contains { item in
-            ["password", "passcode"].contains(clean(item.text)) || contains(secretPhrases, in: item.text)
-                || item.text.range(of: secretShapes, options: .regularExpression) != nil
-                || (front.isBrowser && item.box.midY < 0.15 && showsBlockedAddress(item.text))
+            item.text.range(of: secretShapes, options: .regularExpression) != nil
+                || (front.isBrowser && item.box.midY < 0.15 && showsBlockedAddress(item.text, onlyLocal: front.address != nil))
         }
     }
 
     /// The address bar, read from the picture, in case the browser does not report its page.
-    private static func showsBlockedAddress(_ text: String) -> Bool {
+    private static func showsBlockedAddress(_ text: String, onlyLocal: Bool) -> Bool {
         text.split(separator: " ").contains { word in
             let host = word.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "").split(whereSeparator: { "/?#".contains($0) }).first
                 .map { $0.replacingOccurrences(of: #":\d+$"#, with: "", options: .regularExpression) } ?? ""
             if host.lowercased() == "localhost" || host.range(of: #"^\d{1,3}(\.\d{1,3}){3}$"#, options: .regularExpression) != nil { return true }
+            // The browser named its page, so another name up here is a bookmark or a tab.
+            guard !onlyLocal else { return false }
             guard host.range(of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$"#, options: .regularExpression) != nil else { return false }
             return isBlockedHost(host)
         }

@@ -100,12 +100,18 @@ enum MacRequest: Equatable, Sendable {
         }
     }
 
+    private static let emptyTabs: Set<String> = ["about:blank", "about:newtab", "chrome://newtab", "chrome://new-tab-page", "edge://newtab"]
+
     private static func open(_ params: [String: Any]) throws -> MacRequest {
         let name = (params["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let url = try (params["url"] as? String).map(MacGuard.address)
-        guard name?.isEmpty == false || url != nil else { throw MuseFailure("Give the app's name, a web address, or both.") }
+        // Muse may fill in every field, and has its own ways to say "a new tab".
+        let given = (params["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isEmptyTab = emptyTabs.contains(given.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/")))
+        let url = given.isEmpty || isEmptyTab ? nil : try MacGuard.address(given)
+        let newTab = isEmptyTab || MuseRequest.flag(params["new_tab"]) ?? false
+        guard name?.isEmpty == false || url != nil || newTab else { throw MuseFailure("Give the app's name, a web address, or both.") }
         guard (name?.count ?? 0) <= 60 else { throw MuseFailure("Use the app's name as shown in the Applications folder.") }
-        return .open(name: name?.isEmpty == false ? name : nil, url: url, newTab: MuseRequest.flag(params["new_tab"]) ?? false)
+        return .open(name: name?.isEmpty == false ? name : nil, url: url, newTab: newTab)
     }
 
     private static func scroll(_ params: [String: Any]) throws -> MacRequest {

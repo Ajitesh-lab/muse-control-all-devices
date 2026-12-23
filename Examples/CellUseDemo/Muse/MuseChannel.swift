@@ -48,15 +48,7 @@ struct MuseProfile {
     }
 
     func run() async -> Outcome {
-        var address = URLComponents()
-        address.scheme = "wss"
-        address.host = MuseServerHosts.noiseHost(record.noise_host)
-        address.path = "/v1/noise"
-        address.queryItems = [URLQueryItem(name: "vm_id", value: computer)]
-        guard let url = address.url else { return .closed("invalid address") }
-        var request = URLRequest(url: url)
-        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-        request.setValue(MuseAPI.userAgent, forHTTPHeaderField: "User-Agent")
+        guard let request = Self.request(record, computer: computer, token: token) else { return .closed("invalid address") }
         let session = URLSession(configuration: .ephemeral)
         let task = session.webSocketTask(with: request)
         task.maximumMessageSize = 4 * 1024 * 1024
@@ -67,7 +59,7 @@ struct MuseProfile {
         let watchdog = Task { try await Task.sleep(for: .seconds(25)); task.cancel() }
         defer { watchdog.cancel() }
         do {
-            try await handshake(task)
+            transport = try await Self.handshake(task)
             try await register(task)
         } catch {
             switch (task.response as? HTTPURLResponse)?.statusCode {
@@ -79,7 +71,7 @@ struct MuseProfile {
         keepAlive(task)
         do {
             while !Task.isCancelled {
-                let raw = try await receive(task)
+                let raw = try await Self.receive(task)
                 guard let frame = try transport?.decryptFrame(raw) else { continue }
                 if frame.streamId != stream { answer(frame); continue }
                 if let outcome = try handle(frame, ready: watchdog.cancel) { return outcome }
@@ -88,14 +80,28 @@ struct MuseProfile {
         } catch { return .closed("connection lost") }
     }
 
-    private func handshake(_ task: URLSessionWebSocketTask) async throws {
+    /// `app` names the kind of connection. Voice calls have their own.
+    static func request(_ record: MusePairingRecord, computer: String, token: String, app: String? = nil) -> URLRequest? {
+        var address = URLComponents()
+        address.scheme = "wss"
+        address.host = MuseServerHosts.noiseHost(record.noise_host)
+        address.path = "/v1/noise"
+        address.queryItems = [URLQueryItem(name: "vm_id", value: computer)] + (app.map { [URLQueryItem(name: "app_id", value: $0)] } ?? [])
+        guard let url = address.url else { return nil }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.setValue(MuseAPI.userAgent, forHTTPHeaderField: "User-Agent")
+        return request
+    }
+
+    static func handshake(_ task: URLSessionWebSocketTask) async throws -> MuseNoiseTransport {
         let initiator = MuseNoiseXXInitiator()
         try initiator.initialize()
         try await task.send(.data(try initiator.writeMessage1()))
-        _ = try initiator.readMessage2(try await receive(task))
+        _ = try initiator.readMessage2(try await Self.receive(task))
         try await task.send(.data(try initiator.writeMessage3()))
         let keys = try initiator.split()
-        transport = MuseNoiseTransport(send: keys.send, recv: keys.recv)
+        return MuseNoiseTransport(send: keys.send, recv: keys.recv)
     }
 
     private func register(_ task: URLSessionWebSocketTask) async throws {
@@ -219,7 +225,7 @@ struct MuseProfile {
     }
     private var sending: Task<Void, any Error>?
 
-    private func receive(_ task: URLSessionWebSocketTask) async throws -> Data {
+    static func receive(_ task: URLSessionWebSocketTask) async throws -> Data {
         while true { if case .data(let data) = try await task.receive() { return data } }
     }
 }

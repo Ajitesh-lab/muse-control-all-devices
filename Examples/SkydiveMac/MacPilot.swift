@@ -51,8 +51,20 @@ enum MacEvent: Equatable, Sendable {
     func find(_ name: String) -> MacApp?
     var defaultBrowser: MacApp? { get }
     func open(_ app: MacApp, url: URL?) async throws
+    /// Brings up the nearest app that may be used, this one if possible. False when none has a window.
+    func bringForward(_ preferred: Int32?) -> Bool
+    /// Open apps that Muse could switch to.
+    func openApps() -> [String]
     /// Sends one complete input. It never leaves a button or key held down.
     func post(_ event: MacEvent) throws
+    /// Moves the pointer there in a way the user can follow.
+    func glide(to point: CGPoint, _ front: MacFront) async throws
+}
+
+extension MacDevice {
+    func glide(to point: CGPoint, _ front: MacFront) async throws { try post(.move(point)) }
+    func bringForward(_ preferred: Int32?) -> Bool { false }
+    func openApps() -> [String] { [] }
 }
 
 /// Carries out one Muse command at a time.
@@ -163,12 +175,31 @@ enum MacEvent: Equatable, Sendable {
             return ["ready": blocker == nil, "reason": blocker ?? "ready"]
         case .screen(let image):
             try requireReady()
+            try await leaveBlockedApp()
             return try await describe(settled: nil, image: image)
-        case .run(let steps): return try await run(steps: steps)
+        case .run(let steps):
+            if let first = steps.first { try await leaveBlockedApp(for: first) }
+            return try await run(steps: steps)
         default:
+            try await leaveBlockedApp(for: request)
             try await act(request, patient: false)
             return await result(since: Date())
         }
+    }
+
+    /// The user often talks to Muse with an app in front that is off limits, such as a chat with an assistant.
+    /// That app stays unseen. The one behind it comes up instead, so Muse has something to work with.
+    private func leaveBlockedApp(for request: MacRequest? = nil) async throws {
+        switch request {
+        case .open, .wait, .health: return
+        default: break
+        }
+        // A password field keeps the Mac to the user, whichever app it is in.
+        guard let front = device.front(), !front.secureInput, front.bundle == Self.ownBundle || MacGuard.isBlockedApp(bundle: front.bundle, name: front.name) else { return }
+        try requireReady()
+        guard device.bringForward(seen) else { return }
+        let deadline = Date().addingTimeInterval(timing.focusLimit / 2)
+        while device.front()?.pid == front.pid, Date() < deadline { try await Task.sleep(for: .seconds(timing.poll)) }
     }
 
     /// Does one thing on the Mac, with every check it needs.
@@ -247,7 +278,7 @@ enum MacEvent: Equatable, Sendable {
         }
         let element = try check()
         noteInput(view)
-        try device.post(.move(point))
+        try await device.glide(to: point, view.front)
         // Some controls appear only once the pointer is over them, so check again with it there.
         try await Task.sleep(for: .seconds(timing.pause))
         let now = try check()
@@ -557,7 +588,7 @@ enum MacEvent: Equatable, Sendable {
     }
 
     private static func hidden(_ hidden: Private) -> [String: Any] {
-        ["private_screen": true, "texts": [Any](), "why": hidden.reason.message, "image_omitted": "private screen"]
+        ["private_screen": true, "texts": [Any](), "why": hidden.reason.message, "image_omitted": "private screen", "next": MacCatalog.afterPrivate]
     }
 
     private func describe(_ given: View? = nil, settled: Bool?, image: Bool) async throws -> [String: Any] {
@@ -566,6 +597,7 @@ enum MacEvent: Equatable, Sendable {
         catch let hidden as Private {
             seen = device.front()?.pid
             var payload = Self.hidden(hidden)
+            payload["open_apps"] = device.openApps()
             if let settled { payload["settled"] = settled; payload["done"] = true }
             return payload
         }
@@ -577,6 +609,8 @@ enum MacEvent: Equatable, Sendable {
                                       "window": String((view.front.titles.first ?? "").prefix(150)),
                                       "texts": items.map { $0.payload(in: space) }]
         if view.front.bundle == Self.ownBundle { payload["in_skydive"] = true }
+        let others = device.openApps().filter { $0 != view.front.name }
+        if !others.isEmpty { payload["other_open_apps"] = others }
         let extra = MacTargets.payload(controls, beside: texts, in: space)
         if !extra.isEmpty { payload["controls"] = extra }
         if items.count < texts.count { payload["texts_cut"] = true }
