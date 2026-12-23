@@ -18,6 +18,7 @@ actor MuseReader {
     private var last: (print: [UInt8], texts: [MuseText])?
 
     /// Reading takes far longer than comparing, so an unchanged screen is read once.
+    /// A changed one is always read whole. From a thin strip alone, Vision can read "Send" upside down, and the safety rules need that word.
     func texts(in frame: MuseFrame) async throws -> [MuseText] {
         let print = MuseScreen.fingerprint(frame.image)
         if let last, let print, last.print == print { return last.texts }
@@ -96,8 +97,8 @@ enum MuseScreen {
         }.value
     }
 
-    static func similar(_ first: CGImage, _ second: CGImage) -> Bool {
-        guard let a = ScreenMatch.signature(first), let b = ScreenMatch.signature(second),
+    static func similar(_ first: ScreenMatch.Signature?, _ second: ScreenMatch.Signature?) -> Bool {
+        guard let a = first, let b = second,
               a.pixels.count == b.pixels.count, !a.pixels.isEmpty else { return false }
         let total = zip(a.pixels, b.pixels).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
         return Double(total) / Double(a.pixels.count) / 255 <= 0.004

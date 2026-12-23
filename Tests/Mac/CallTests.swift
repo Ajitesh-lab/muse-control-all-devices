@@ -33,6 +33,24 @@ do { // Getting ready
     expect(fails(rules, ["type": "error", "error": ["code": "session_dead"]]), "a dead session does")
     expectEqual(try? rules.receive(["type": "something.new"]), [], "unknown events are ignored")
 }
+do { // The side chat
+    let chat = MuseSideChat.id(for: "vm-1")
+    expectEqual(chat, MuseSideChat.id(for: "vm-1"), "the iPhone and the Mac find the same chat")
+    expect(UUID(uuidString: chat) != nil && chat == chat.lowercased(), "it looks like any other chat id")
+    expect(chat != MuseSideChat.id(for: "vm-2"), "another Muse has its own")
+    expect(chat != MuseSideChat.id(for: "vm-1", attempt: 1), "a deleted chat can be replaced")
+    func joins(_ thread: Any?) -> [Action]? {
+        var rules = MuseCallRules(callID: id, chat: chat)
+        var event: [String: Any] = ["type": "hatch.voice.session", "call_id": id, "session_id": "s"]
+        event["thread_id"] = thread
+        let actions = try? rules.receive(event)
+        if actions != [.ready] { expect(!rules.isReady, "the microphone stays closed in the wrong chat") }
+        return actions
+    }
+    expectEqual(joins(chat), [.ready], "the call starts in the side chat")
+    expectEqual(joins("main"), [.wrongChat], "never in another chat")
+    expectEqual(joins(nil), [.wrongChat], "nor in one Muse does not name")
+}
 do { // Sound
     var rules = ready()
     expectEqual(try? rules.receive(sound(voice, "a")), [.play(voice)], "Muse is heard")
@@ -98,7 +116,7 @@ do { // The app hears the user first
     _ = try? rules.receive(["type": "response.created", "response": ["id": "r1"]])
     _ = try? rules.receive(sound(voice, "a"))
     let cut = rules.bargeIn()
-    expect(cut.actions == [.flush, .thinking(false)] && cut.cancel == "r1", "Muse is silenced and its answer cancelled")
+    expectEqual(cut, [.flush], "Muse is silenced, and what it is doing goes on")
     expectEqual(try? rules.receive(sound(voice, "a")), [], "the rest of it stays silent")
     expectEqual(try? rules.receive(words("old")), [], "and so do its words")
     _ = try? rules.receive(started("i1"))
@@ -109,7 +127,7 @@ do { // The app hears the user first
     _ = try? rules.receive(["type": "response.created", "response": ["id": "r1"]])
     _ = try? rules.receive(["type": "response.done", "response": ["id": "r1"]])
     _ = try? rules.receive(sound(voice, "a"))
-    expect(rules.bargeIn().cancel == nil, "a finished answer needs no cancelling")
+    _ = rules.bargeIn()
     expect(rules.reopen(), "only a noise")
     expectEqual(try? rules.receive(sound(voice, "a")), [], "what was cut off stays off")
     expectEqual(try? rules.receive(sound(other, "b")), [.play(other)], "but Muse is not muted for good")

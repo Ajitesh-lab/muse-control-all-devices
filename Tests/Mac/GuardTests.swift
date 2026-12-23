@@ -227,4 +227,13 @@ for address in ["https://accounts.google.com/signin", "http://www.youtube.com/",
 expect(MacGuard.refusal(chrome("Online banking", "https://www.santander.co.uk/")) != nil, "a bank that is not on the list")
 expect(!MacGuard.isPrivate([text("The article says you should never enter your password on a page that you reached from an email", 0.5, 0.5)], chrome("News", "https://example.com/")), "a sentence about passwords")
 expect(!MacGuard.isPrivate([text("claude.ai", 0.3, 0.05)], chrome("News", "https://example.com/")), "a bookmark is not the page")
+// Longer tasks
+func list(_ count: Int, _ more: String = "") -> String { "{\"steps\":[" + Array(repeating: #"{"command":"wait","seconds":1}"#, count: count).joined(separator: ",") + "]\(more)}" }
+expectEqual(parse("mac.run", list(2, ",\"background\":true")), .job([.wait(1), .wait(1)]), "a task that goes on by itself")
+expect(parse("mac.run", list(13)) == nil && parse("mac.run", list(60, ",\"background\":true")) != nil && parse("mac.run", list(61, ",\"background\":true")) == nil, "it may have more steps")
+expectEqual(parse("mac.jobs", #"{"cancel":"all"}"#), .jobs(cancel: .all, wait: 0), "stopping all tasks")
+expectEqual(parse("mac.jobs", #"{"cancel":2,"wait":900}"#), .jobs(cancel: .one(2), wait: 40), "stopping one, and a limit to waiting")
+expect(parse("mac.jobs", #"{"cancel":"banana"}"#) == nil && parse("mac.jobs", #"{"cancel":""}"#) == .jobs(cancel: nil, wait: 0), "a wrong number stops nothing")
+expect(MacCatalog.guide.utf8.count <= 4096, "Muse accepts the guide")
+expect(MacCatalog.whenToUse.contains("carry on with the task") && MacCatalog.spokeReminder.contains("did not cancel"), "a question does not end a task")
 finish("Mac GuardTests")

@@ -19,22 +19,10 @@ import Foundation
         current = try? Activity.request(attributes: SkydiveAttributes(), content: ActivityContent(state: state, staleDate: nil))
     }
 
-    func show(_ phase: SkydiveAttributes.Phase) {
-        guard state.phase != phase else { return }
-        state.phase = phase
-        state.turns += 1
-        update()
-    }
-
-    func show(_ voice: SkydiveAttributes.Voice) {
-        guard state.voice != voice else { return }
-        state.voice = voice
-        update()
-    }
-
-    private func update() {
-        guard let current else { return }
-        let next = state, previous = updates
+    func show(_ next: SkydiveAttributes.ContentState) {
+        guard let current, state != next else { return }
+        state = next
+        let previous = updates
         updates = Task {
             await previous?.value
             await current.update(ActivityContent(state: next, staleDate: nil))

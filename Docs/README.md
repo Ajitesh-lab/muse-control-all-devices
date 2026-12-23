@@ -7,7 +7,7 @@ tunnel that developers can embed in their own apps.
 ## Start here
 
 - [iPhone demo setup](setup.md): signing, Developer Mode, pairing and connection.
-- [Run the demos](demo.md): swipe in Settings, type in Notes and use Calculator.
+- [Try phone control](demo.md): one scroll, tap or typed text without Muse.
 - [Frequently asked questions](faq.md): architecture, models and app packaging.
 
 ## Build with cell-use

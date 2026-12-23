@@ -20,9 +20,8 @@ struct GlidePanel: View {
             Text("Prepare the target app first. After starting, switch to it within 4 seconds. Return here to stop.")
                 .font(.callout.bold())
             if let run = model.agentRun {
-                Text("\(run.report.runner.status.rawValue.capitalized) · \(run.report.runner.acceptedInputCount) inputs accepted").bold()
-                if let reason = run.report.runner.stopReason { Text(reason) }
-                Text(model.glideStatus)
+                Text("\(run.result.status.rawValue.capitalized) · \(run.result.acceptedInputCount) inputs accepted").bold()
+                if let reason = run.result.stopReason { Text(reason) }
                 Text("Close this sheet and reconnect to run another task.")
             } else {
                 Button {
@@ -31,15 +30,15 @@ struct GlidePanel: View {
                 } label: {
                     Label("Start task", systemImage: "play.fill").frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(!model.canArmControlDemo || (GlideCommand.local(command) == nil && LabelAgent.label(command) == nil))
-                if !model.canArmControlDemo { Text("Return to phone setup to connect.").foregroundStyle(.secondary) }
+                .disabled(!model.canControl || (GlideCommand.local(command) == nil && LabelAgent.label(command) == nil))
+                if !model.canControl { Text("Return to phone setup to connect.").foregroundStyle(.secondary) }
             }
         }
         .font(.subheadline)
         .padding().background(.indigo.opacity(0.07), in: RoundedRectangle(cornerRadius: 22))
         .confirmationDialog("Allow one action in the next app?", isPresented: $confirm, titleVisibility: .visible) {
             Button("Start and switch apps") {
-                model.armGlide(goal: command, key: nil)
+                model.runOnce(command)
             }
         }
     }

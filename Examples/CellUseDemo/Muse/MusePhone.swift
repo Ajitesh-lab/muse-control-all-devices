@@ -1,6 +1,9 @@
 import CellUse
 import CoreGraphics
 import Foundation
+#if canImport(PhoneProbeCore)
+import PhoneProbeCore
+#endif
 
 enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
 
@@ -47,6 +50,11 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
     private var before: MuseFrame?
     private var typedLast = false
     private var repeats = MuseRepeats()
+    /// Longer tasks, which go on while Muse talks.
+    private(set) lazy var jobs = MuseJobs<MuseRequest>(run: { [weak self] in
+        guard let self else { throw CancellationError() }
+        try await self.runStep($0, isFirst: $1)
+    }, explain: { Self.failure($0)["error"] as? String ?? "" })
     /// A shorter drag would act as a tap and skip the checks for taps.
     private static let minimumDrag = 40.0
     /// Where apps show the name of the open chat or page.
@@ -69,6 +77,8 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
         do { request = try MuseRequest.parse(command, params) }
         catch { return Self.failure(error) }
         let again = params["again"] as? Bool == true
+        do { if let answer = try await answerJob(request, again: again) { return addingNews(["ok": true, "payload": answer]) } }
+        catch { return Self.failure(error) }
         let previous = last
         let limit = MuseCatalog.timeout(command) / 3
         let arrived = ContinuousClock.now
@@ -89,11 +99,61 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
         last = Task { _ = await work.value }
         let reply = await work.value
         running[id] = nil
-        return reply.body
+        return addingNews(reply.body)
+    }
+
+    // MARK: - Longer tasks
+
+    /// Everything about longer tasks is answered at once. Nil when `request` is an ordinary action.
+    private func answerJob(_ request: MuseRequest, again: Bool) async throws -> [String: Any]? {
+        switch request {
+        case .job(let steps):
+            if !jobs.open.isEmpty {
+                // Another task will have left some other app in front by then.
+                guard case .open? = steps.first else { throw MuseFailure("Another task is still running. Start this one with an open step, so it does not depend on what is on the screen now.") }
+            }
+            if !again, let note = repeats.note(for: .run(steps)) { return ["already_done": true, "note": note] }
+            return try jobs.start(steps).merging(["note": "This goes on by itself, also while you talk. Answer the user meanwhile."]) { $1 }
+        case let .jobs(pick, seconds):
+            if let pick { try jobs.cancel(pick) }
+            await jobs.wait(seconds)
+            return ["unfinished": jobs.open.count]
+        case .health, .screen, .expect: return nil
+        default:
+            guard jobs.open.isEmpty else {
+                throw MuseFailure("busy: Task \(jobs.open[0].id) is using the iPhone, and it goes on. To do this next, send it as phone.run with background=true. To stop the task first, use phone.jobs with cancel.")
+            }
+            return nil
+        }
+    }
+
+    /// One step of a longer task. It takes its turn among the commands, so Muse can look at the screen between two steps.
+    private func runStep(_ request: MuseRequest, isFirst: Bool) async throws {
+        let previous = last
+        let work = Task { @MainActor in
+            await previous?.value
+            try Task.checkCancellation()
+            if !isFirst { _ = try await self.settle(since: Date()) }
+            try await self.act(request, patient: true)
+        }
+        last = Task { _ = await work.result }
+        try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+    }
+
+    /// Tells Muse, along with any answer, how its longer tasks are going.
+    private func addingNews(_ reply: [String: Any]) -> [String: Any] {
+        guard var payload = reply["payload"] as? [String: Any] else { return reply }
+        let news = jobs.news()
+        guard !news.isEmpty else { return reply }
+        payload["tasks"] = news
+        return reply.merging(["payload": payload]) { $1 }
     }
 
     /// Stops the current command and every one still waiting.
-    func cancel() { running.values.forEach { $0.cancel() } }
+    func cancel() {
+        try? jobs.cancel(.all)
+        running.values.forEach { $0.cancel() }
+    }
 
     /// Muse cannot see the results of commands from a lost connection and may send them again.
     func dropWaiting() { running.filter { $0.key != current }.values.forEach { $0.cancel() } }
@@ -143,7 +203,7 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
     /// Does one thing on the phone, with every check it needs.
     private func act(_ request: MuseRequest, patient: Bool) async throws {
         switch request {
-        case .health, .screen, .run, .message: break
+        case .health, .screen, .run, .message, .job, .jobs: break
         case .wait(let seconds):
             try await Task.sleep(for: .seconds(seconds))
         case .home: try await goHome()
@@ -451,14 +511,17 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
         // Typed text appears at once and changes too little to notice.
         let quiet = action.addingTimeInterval(typedLast ? timing.settleDelay / 4 : timing.settleDelay)
         var reacted = false
-        var previous: MuseFrame?
+        let start = before.flatMap { ScreenMatch.signature($0.image) }
+        var previous: ScreenMatch.Signature?, seen = action
         while Date() < deadline {
             try Task.checkCancellation()
-            if let frame = device.frame, frame.receivedAt > max(action, previous?.receivedAt ?? .distantPast) {
-                if !reacted, let before { reacted = !MuseScreen.similar(before.image, frame.image) }
+            if let frame = device.frame, frame.receivedAt > seen {
+                seen = frame.receivedAt
+                let print = ScreenMatch.signature(frame.image)
+                if !reacted, before != nil { reacted = !MuseScreen.similar(start, print) }
                 if reacted || frame.receivedAt >= quiet {
-                    if let previous, MuseScreen.similar(previous.image, frame.image) { return (frame, true) }
-                    previous = frame
+                    if previous != nil, MuseScreen.similar(previous, print) { return (frame, true) }
+                    previous = print
                 }
             }
             try await Task.sleep(for: .seconds(timing.poll))

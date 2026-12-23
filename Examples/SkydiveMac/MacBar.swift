@@ -1,138 +1,108 @@
 import SwiftUI
 
-/// What the bar says and which colour it has, worked out from the session.
+/// What the pill shows, worked out from the session. It says nothing while there is nothing the user has to know.
 struct MacMood: Equatable {
-    enum Tone { case rest, wait, listen, speak, work, yours }
-    let title: String, detail: String, tone: Tone
+    /// For VoiceOver and the tooltip.
+    let name: String
+    /// Shown in the pill.
+    let words: String
+    let tone: MuseTone
+    /// Muse's own words, which grow while it talks.
+    let isCaption: Bool
+    /// What a click on the wave does.
+    let click: String
 
     init(_ face: MacFace) {
-        let isWorking = face.history.first?.result == .running
-        (title, detail, tone) = if face.step == .ready {
-            face.canRead ? ("Talk to Muse", "Control-Space, then just speak", .rest) : ("Getting ready", "Up to a minute, the first time only", .wait)
+        let isWorking = face.isWorking
+        click = face.talk == .off ? "Click to talk (Control-Space)" : "Click to turn the microphone off (Control-Space)"
+        isCaption = !face.caption.isEmpty && face.step == .running && !face.yours && face.talk != .connecting && (face.talk != .off || face.connected)
+        (name, words, tone) = if face.step == .ready {
+            if !face.canRead { ("Getting ready", "Getting ready…", .wait) }
+            else { ("Talk to Muse", face.isNew ? "Control-Space to talk" : "", .rest) }
         } else if face.yours {
-            ("You have the mouse", face.talk == .off ? "Muse waits until you let go" : "Say what you want next", .yours)
-        } else if face.talk == .connecting {
-            ("Go ahead, I’m connecting", face.detail.isEmpty ? "You can already talk" : face.detail, .wait)
-        } else if !face.caption.isEmpty, face.talk == .speaking || face.talk == .listening && !isWorking {
-            (face.caption, "", face.talk == .speaking ? .speak : .listen)
-        } else if isWorking {
-            ("On it", face.talk == .off ? "Muse is using your Mac" : "Keep talking if you like", .work)
+            ("Paused. You have the mouse.", "Paused", .yours)
+        } else if face.talk == .connecting || (face.talk == .off && !face.connected) {
+            ("Connecting to Muse", face.detail, .wait)
+        } else if isCaption {
+            (face.caption, face.caption, face.talk == .speaking ? .speak : isWorking || face.talk == .thinking ? .work : .listen)
+        } else if isWorking || face.talk == .thinking {
+            ("Muse is working", "", .work)
         } else {
             switch face.talk {
-            case .listening: ("Listening", Self.last(face) ?? "Say what you want done", .listen)
-            case .thinking: ("Thinking", Self.last(face) ?? "One moment", .work)
-            case .speaking: ("Muse", "", .speak)
-            case .connecting, .off:
-                face.connected ? ("Muse has your Mac", Self.last(face) ?? "Press Control-Space to talk", .rest)
-                    : ("Connecting to Muse", face.detail.isEmpty ? "One moment" : face.detail, .wait)
+            case .speaking: ("Muse is talking", "", .speak)
+            case .listening: ("Listening", "", .listen)
+            case .thinking, .connecting, .off: ("Muse can use this Mac. Its microphone is off.", "", .rest)
             }
         }
     }
-
-    private static func last(_ face: MacFace) -> String? {
-        face.history.first.map { $0.title + ($0.result == .refused ? ", not done" : "") }
-    }
-
-    var colour: Color {
-        switch tone {
-        case .rest: .blue
-        case .wait: .gray
-        case .listen: .green
-        case .speak: .indigo
-        case .work: .blue
-        case .yours: .orange
-        }
-    }
 }
 
-/// Bars that move with the user's voice, or with Muse's.
-struct MacWave: View {
-    let mood: MacMood
-    let isLive: Bool
-    let meter: MuseMeter?
-    @Environment(\.accessibilityReduceMotion) private var still
-
-    private static let shape: [Double] = [0.55, 0.85, 1, 0.8, 0.5]
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 60, paused: !isLive || still)) { time in
-            let level = isLive ? meter?.next() ?? 0 : 0
-            Canvas { context, size in draw(in: context, size, time.date.timeIntervalSinceReferenceDate, level) }
-        }
-        .frame(width: 38, height: 38)
-        .background(mood.colour.gradient, in: .circle)
-        .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.75))
-        .accessibilityHidden(true)
-    }
-
-    private func draw(in context: GraphicsContext, _ size: CGSize, _ time: Double, _ level: Double) {
-        let width = 3.0, gap = 2.6, count = Self.shape.count
-        let left = (size.width - Double(count) * width - Double(count - 1) * gap) / 2
-        for index in 0..<count {
-            let phase = Double(index)
-            // Thinking runs a wave through the bars. A voice makes them jump.
-            let idle = mood.tone == .work || mood.tone == .wait ? 5 * (0.5 + 0.5 * sin(time * 5 - phase * 0.9)) : 1.2 * (1 + sin(time * 2 + phase))
-            let voice = level * 17 * Self.shape[index] * (0.82 + 0.18 * sin(time * 13 + phase * 1.7))
-            let height = 4 + (isLive && !still ? max(idle, voice) : 6 * Self.shape[index])
-            let box = CGRect(x: left + phase * (width + gap), y: (size.height - height) / 2, width: width, height: height)
-            context.fill(Path(roundedRect: box, cornerRadius: width / 2), with: .color(.white))
-        }
-    }
-}
-
-/// The slim bar at the top of the screen. Everything here works without a keyboard.
+/// The pill at the top of the screen. Each control does one thing: the wave talks, the square stops, the dots show more.
 struct MacBar: View {
     let face: MacFace
     let act: MacActions
     let expanded: Bool
+    /// The pill has opened into a card with more below it.
+    let isCard: Bool
+    /// The pointer is over the pill, or the user cannot be expected to point.
+    let showsControls: Bool
     let toggle: () -> Void
-    let soft: Color
 
-    private var mood: MacMood { MacMood(face) }
-    private var isTalking: Bool { face.talk != .off }
+    private static let captionWidth = 260.0
+    private var isRunning: Bool { face.step == .running }
+    private var canTalk: Bool { isRunning || face.canRead }
+    @State private var isWavePointed = false
+    private var showsIcons: Bool { face.question == nil && (showsControls || isCard) }
+    private var hasButtons: Bool { isRunning || face.yours || showsIcons }
 
     var body: some View {
-        let mood = mood
-        HStack(spacing: 12) {
-            MacWave(mood: mood, isLive: face.step == .running && (isTalking || mood.tone == .work || mood.tone == .wait), meter: act.meter)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(mood.title).font(.system(size: 14, weight: .semibold, design: .rounded)).lineLimit(mood.detail.isEmpty ? 2 : 1).truncationMode(.head)
-                    .contentTransition(.opacity).accessibilityAddTraits(.isHeader)
-                if !mood.detail.isEmpty { Text(mood.detail).font(.system(size: 12)).foregroundStyle(soft).lineLimit(1).contentTransition(.opacity) }
+        let mood = MacMood(face)
+        HStack(spacing: 10) {
+            // A tap, not a button, so the pill can also be dragged by it.
+            MuseWave(tone: mood.tone, meter: act.meter)
+                // Lights up under the pointer, so it is clear that it can be clicked. Takes no room of its own.
+                .background { Capsule().fill(.primary.opacity(isWavePointed && canTalk ? 0.16 : 0)).padding(.horizontal, -6).padding(.vertical, -3) }
+                .contentShape(Rectangle().inset(by: -4))
+                .onHover { isWavePointed = $0 }
+                .animation(.easeOut(duration: 0.12), value: isWavePointed)
+                .onTapGesture { if canTalk { act.talk() } }
+                .help(canTalk ? "\(mood.name). \(mood.click)" : mood.name)
+                .accessibilityElement().accessibilityLabel(mood.name).accessibilityHint(canTalk ? mood.click : "").accessibilityAddTraits(.isButton)
+                .accessibilityAction { if canTalk { act.talk() } }
+            if !mood.words.isEmpty {
+                Text(mood.words).font(.system(size: 13, weight: .medium)).lineLimit(2).truncationMode(.head)
+                    // A fixed width for speech, or the pill would grow with every word.
+                    .frame(minWidth: mood.isCaption ? Self.captionWidth : nil, maxWidth: mood.isCaption ? Self.captionWidth : 280, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .contentTransition(.opacity).transition(.blurReplace)
             }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            if face.step == .running { running } else { resting }
+            if isCard { Spacer(minLength: 0) }
+            // An empty row would still take its gap and push the wave off centre.
+            if hasButtons { HStack(spacing: 6) {
+                if face.yours {
+                    Button("Carry on", action: act.carryOn).buttonStyle(MacButtonStyle(fill: .orange)).font(.system(size: 12, weight: .semibold)).fixedSize()
+                }
+                if showsIcons {
+                    MacIcon(name: expanded ? "chevron.up" : "ellipsis", label: expanded ? "Show less" : "More", action: toggle).transition(.blurReplace)
+                }
+                // Never hidden while Muse can use the Mac.
+                if isRunning { MacIcon(name: "stop.fill", label: "Stop everything (Escape twice)", tint: .red, action: act.stop) }
+            } }
         }
         .accessibilityElement(children: .contain)
     }
-
-    @ViewBuilder private var running: some View {
-        if face.yours { Button("Carry on", action: act.carryOn).buttonStyle(MacButtonStyle(fill: .orange)).font(.system(size: 12, weight: .semibold)) }
-        round(isTalking ? "mic.fill" : "mic.slash.fill", isTalking ? "Stop listening (Control-Space)" : "Talk to Muse (Control-Space)", isTalking ? .green : nil, act.talk)
-        MacIcon(name: expanded ? "chevron.up" : "chevron.down", label: expanded ? "Show less" : "Show what Muse did", soft: soft, action: toggle)
-        round("stop.fill", "Stop everything (Escape twice)", .red, act.stop)
-    }
-
-    @ViewBuilder private var resting: some View {
-        round("mic.fill", "Talk to Muse (Control-Space)", .blue, act.talk).disabled(!face.canRead)
-        MacIcon(name: expanded ? "chevron.up" : "ellipsis", label: expanded ? "Show less" : "More", soft: soft, action: toggle)
-        MacIcon(name: "xmark", label: "Hide. Control-Space brings it back.", soft: soft, action: act.close)
-    }
-
-    private func round(_ symbol: String, _ label: String, _ fill: Color?, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol).font(.system(size: 13, weight: .bold)).contentTransition(.symbolEffect(.replace)).frame(width: 22, height: 22) }
-            .buttonStyle(MacButtonStyle(fill: fill, isRound: true)).help(label).accessibilityLabel(label)
-    }
 }
 
+/// A round button that answers the moment it is pressed.
 struct MacIcon: View {
     let name: String, label: String
-    let soft: Color
+    var tint = Color.primary
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) { Image(systemName: name).font(.system(size: 11, weight: .bold)).frame(width: 24, height: 24).contentShape(.circle) }
-            .buttonStyle(.plain).foregroundStyle(soft).help(label).accessibilityLabel(label)
+        Button(action: action) {
+            Image(systemName: name).font(.system(size: 13, weight: .semibold)).foregroundStyle(tint).contentTransition(.symbolEffect(.replace)).frame(width: 18, height: 18)
+        }
+        .buttonStyle(MacButtonStyle(isRound: true)).help(label).accessibilityLabel(label)
     }
 }

@@ -20,12 +20,15 @@ struct MuseLease {
     @ObservationIgnored var onConnectionLost: (@MainActor () -> Void)?
     @ObservationIgnored private var renewal: Task<Renewal, Never>?
     @ObservationIgnored private var unsaved = false
+    /// The user's internet is fine, so do not send them looking there.
+    static let downNotice = "Muse isn’t responding right now. Retrying."
     private enum Renewal { case renewed, rejected, unavailable }
     @ObservationIgnored private var record: MusePairingRecord?
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var channel: MuseChannel?
     /// Set while this device is connected, so a voice call can reach the same Muse.
     @ObservationIgnored private(set) var lease: MuseLease?
+    @ObservationIgnored private var chatSearch: Task<String?, Never>?
     @ObservationIgnored private let api = MuseAPI()
     @ObservationIgnored private let profile: MuseProfile
 
@@ -60,8 +63,23 @@ struct MuseLease {
         linked = false
     }
 
-    /// Posts a message in the user's own Muse chat. Only for something they chose to send.
-    func say(_ message: String) async -> Bool { await channel?.say(message) ?? false }
+    /// Posts a message in the Skydive side chat. Only for something the user chose to send.
+    func say(_ message: String) async -> Bool {
+        guard let chat = await sideChat() else { return false }
+        return await channel?.say(message, in: chat) ?? false
+    }
+
+    /// The chat every call happens in. Nil when Muse has not confirmed one, so nothing ends up in the main chat instead.
+    func sideChat() async -> String? {
+        if let chat = await chatSearch?.value { return chat }
+        guard state == .ready, let channel else { return nil }
+        let search = Task { await channel.sideChat() }
+        chatSearch = search
+        return await search.value
+    }
+
+    /// Looks the chat up again next time, for when the user may have deleted it.
+    func forgetSideChat() { chatSearch = nil }
 
     /// Asks Muse again, for when the last one is no longer accepted.
     func freshLease() async -> MuseLease? {
@@ -122,6 +140,7 @@ struct MuseLease {
                     MuseVault.clear(); self.record = nil; linked = false; state = .relink
                     return
                 case .refused: await pause("Muse refused the connection. Retrying.")
+                case .down: await pause(Self.downNotice)
                 case .signInRejected, .closed: await pause("Reconnecting to Muse.")
                 }
             }
@@ -161,6 +180,9 @@ struct MuseLease {
             self?.lease = MuseLease(computer: computer, token: token, record: record)
             self?.state = .ready
             ready()
+            // Found now, so a call does not have to wait for it.
+            self?.forgetSideChat()
+            Task { _ = await self?.sideChat() }
         }, onCommand: { [weak self] command, params in
             guard let handler = self?.onCommand else { return ["ok": false, "error": "The session has ended."] }
             return await handler(command, params)

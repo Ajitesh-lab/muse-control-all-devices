@@ -139,4 +139,13 @@ for name in MuseCatalog.commands().keys where name != "device.guide" {
     expect(parse(name, samples[name] ?? "{}") != nil, "\(name) is implemented")
 }
 expect(JSONSerialization.isValidJSONObject(MuseCatalog.commands()), "the catalog is valid JSON")
+// Longer tasks
+func list(_ count: Int, _ more: String = "") -> String { "{\"steps\":[" + Array(repeating: #"{"command":"home"}"#, count: count).joined(separator: ",") + "]\(more)}" }
+expectEqual(parse("phone.run", list(2, ",\"background\":true")), .job([.home, .home]), "a task that goes on by itself")
+expect(parse("phone.run", list(13)) == nil && parse("phone.run", list(60, ",\"background\":true")) != nil && parse("phone.run", list(61, ",\"background\":true")) == nil, "it may have more steps")
+expectEqual(parse("phone.jobs", #"{"cancel":"all"}"#), .jobs(cancel: .all, wait: 0), "stopping all tasks")
+expectEqual(parse("phone.jobs", #"{"cancel":2,"wait":900}"#), .jobs(cancel: .one(2), wait: 40), "stopping one, and a limit to waiting")
+expect(parse("phone.jobs", #"{"cancel":"banana"}"#) == nil && parse("phone.jobs", #"{"cancel":""}"#) == .jobs(cancel: nil, wait: 0), "a wrong number stops nothing")
+expect(MuseCatalog.guide.utf8.count <= 4096, "Muse accepts the guide")
+expect(MuseCatalog.whenToUse.contains("carry on with the task") && MuseCatalog.spokeReminder.contains("did not cancel"), "a question does not end a task")
 finish("CommandTests")

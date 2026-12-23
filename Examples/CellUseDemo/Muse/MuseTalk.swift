@@ -8,6 +8,10 @@ import Observation
     private(set) var state = State.off
     /// What Muse is saying.
     private(set) var caption = ""
+    /// Muse is saying it, or only just did. Old words never come back.
+    private(set) var isCaptionFresh = false
+    /// How often the user has spoken. Only ever goes up.
+    @ObservationIgnored private(set) var timesHeard = 0
     private(set) var problem = ""
     /// The user has to allow the microphone in Settings.
     private(set) var needsMicrophone = false
@@ -17,6 +21,10 @@ import Observation
     @ObservationIgnored private var turn = 0
     @ObservationIgnored private var early = [Data]()
     @ObservationIgnored private var isThinking = false
+    /// Stays true through the short gaps in Muse's voice.
+    @ObservationIgnored private var isSpeaking = false
+    @ObservationIgnored private var isNewReply = false
+    @ObservationIgnored private var fading: Task<Void, Never>?
     @ObservationIgnored private var lastActivity = Date()
 
     /// Speech from before the call is ready is kept, so the user can start talking right away.
@@ -25,10 +33,14 @@ import Observation
     private static let linkLimit = 25.0
     private static let retries = [0.3, 1, 2, 4]
     private static let captionLimit = 600
+    /// Muse's voice arrives in pieces, with gaps shorter than this.
+    private static let voiceGap = 0.6
+    /// Long enough to finish reading the last words.
+    private static let captionLinger = 2.0
     #if os(macOS)
     private static let retryHint = "Press \(MacHotKey.Kind.talk.label) to try again."
     #else
-    private static let retryHint = "Tap Talk to Muse to try again."
+    private static let retryHint = "Tap the microphone to try again."
     #endif
 
     var isOn: Bool { state != .off }
@@ -36,7 +48,7 @@ import Observation
     init() {
         sound.onFrame = { [weak self] in self?.speak($0) }
         sound.onInterrupt = { [weak self] in self?.interrupt(byVoice: true) }
-        sound.onPlaying = { [weak self] _ in self?.refresh() }
+        sound.onPlaying = { [weak self] in self?.voiceChanged($0) }
         sound.onTrouble = { [weak self] in self?.end($0) }
     }
 
@@ -47,13 +59,18 @@ import Observation
         state = .connecting
         caption = ""; problem = ""; needsMicrophone = false
         early = []; isThinking = false; lastActivity = Date()
+        silence()
         Task {
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
                 if turn == self.turn { needsMicrophone = true; end("Allow the microphone so Muse can hear you.") }
                 return
             }
             guard turn == self.turn else { return }
-            do throws(MuseSound.Failure) { try sound.start() } catch { end(error.message); return }
+            do throws(MuseSound.Failure) { try await sound.start() } catch {
+                if turn == self.turn { end(error.message) }
+                return
+            }
+            guard turn == self.turn else { return }
             await keepCalling(link, turn)
         }
         Task { await watchQuiet(turn) }
@@ -77,7 +94,7 @@ import Observation
         sound.stop()
         call?.hangUp(); call = nil
         early = []
-        caption = ""
+        silence()
         problem = reason
         state = .off
     }
@@ -92,9 +109,16 @@ import Observation
                 try? await Task.sleep(for: .seconds(0.05))
                 guard turn == self.turn else { return }
             }
-            guard let now = lease ?? link.lease else { return end("Could not reach Muse. Check the internet and try again.") }
+            guard let now = lease ?? link.lease else {
+                let isDown = link.state == .waiting(MuseLink.downNotice)
+                return end(isDown ? "Muse has a problem on its side. Try again in a few minutes." : "Could not reach Muse. Check the internet and try again.")
+            }
             lease = nil
-            let next = MuseCall(lease: now) { [weak self] action in
+            var chat = await link.sideChat()
+            if chat == nil, turn == self.turn { chat = await link.sideChat() }
+            guard turn == self.turn else { return }
+            guard let chat else { return end("Could not open the Skydive chat in Muse. Try again in a moment.") }
+            let next = MuseCall(lease: now, chat: chat) { [weak self] action in
                 guard let self, turn == self.turn else { return }
                 self.carryOut(action)
             }
@@ -115,7 +139,11 @@ import Observation
                 // The permission to connect does not last long, so ask for a new one once.
                 guard !isFresh else { return end("Muse did not accept the call. You can still ask in the Muse app.") }
                 isFresh = true
+                link.forgetSideChat()
                 lease = await link.freshLease()
+            case .wrongChat:
+                link.forgetSideChat()
+                return end("Muse opened the wrong chat, so the call was stopped. Try again.")
             case .lost:
                 guard attempt < Self.retries.count else { return end("The call dropped. \(Self.retryHint)") }
                 sound.flush()
@@ -136,19 +164,47 @@ import Observation
             early = []
             state = .listening
         case .play(let voice): lastActivity = Date(); isThinking = false; sound.play(voice)
-        case .flush: sound.flush(); caption = ""
-        case .reply: caption = ""
-        case .words(let words): caption = String((caption + words).suffix(Self.captionLimit))
-        case .heard: lastActivity = Date(); isThinking = false; onHeard?()
+        case .flush: sound.flush(); silence()
+        // The last words stay until there are new ones, so the text does not blink.
+        case .reply: isNewReply = true
+        case .words(let words):
+            caption = String(((isNewReply ? "" : caption) + words).suffix(Self.captionLimit))
+            isNewReply = false
+        case .heard: lastActivity = Date(); timesHeard += 1; isThinking = false; onHeard?()
         case .thinking(let thinking): isThinking = thinking
-        case .hold, .goodbye: break
+        case .hold, .goodbye, .wrongChat: break
         }
         refresh()
     }
 
     private func refresh() {
         guard isOn, call?.isReady == true else { return }
-        state = sound.isPlaying ? .speaking : isThinking ? .thinking : .listening
+        let next: State = isSpeaking ? .speaking : isThinking ? .thinking : .listening
+        if state != next { state = next }
+    }
+
+    private func voiceChanged(_ isPlaying: Bool) {
+        fading?.cancel(); fading = nil
+        if isPlaying {
+            isSpeaking = true
+            isCaptionFresh = true
+            return refresh()
+        }
+        fading = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(Self.voiceGap)) } catch { return }
+            self?.isSpeaking = false
+            self?.refresh()
+            do { try await Task.sleep(for: .seconds(Self.captionLinger)) } catch { return }
+            self?.isCaptionFresh = false
+        }
+    }
+
+    /// Muse was cut off, or the call is over.
+    private func silence() {
+        fading?.cancel(); fading = nil
+        isSpeaking = false; isNewReply = false
+        isCaptionFresh = false
+        caption = ""
     }
 
     /// Nobody wants a microphone that stays on by accident.

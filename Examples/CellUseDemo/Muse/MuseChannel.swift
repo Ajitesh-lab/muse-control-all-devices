@@ -18,7 +18,7 @@ struct MuseProfile {
 
 /// One encrypted connection to the user's Muse computer.
 @MainActor final class MuseChannel {
-    enum Outcome: Equatable { case closed(String), signInRejected, refused, unlinked }
+    enum Outcome: Equatable { case closed(String), signInRejected, refused, unlinked, down }
     typealias Handler = @MainActor (_ command: String, _ params: [String: Any]) async -> [String: Any]
 
     private let profile: MuseProfile
@@ -44,7 +44,7 @@ struct MuseProfile {
         ping?.cancel(); ping = nil
         socket?.cancel(with: .normalClosure, reason: nil)
         socket = nil; transport = nil; registered = false
-        waiting.keys.forEach { finish($0, false) }
+        waiting.keys.forEach { finish($0, nil) }
     }
 
     func run() async -> Outcome {
@@ -65,6 +65,8 @@ struct MuseProfile {
             switch (task.response as? HTTPURLResponse)?.statusCode {
             case 401: return .signInRejected
             case 403: return .refused
+            // Meta answers, but the user's Muse computer behind it does not.
+            case let status? where status >= 500: return .down
             default: return .closed("could not connect")
             }
         }
@@ -176,34 +178,60 @@ struct MuseProfile {
         }
     }
 
-    /// Posts a message in the user's own Muse chat, as if they had written it. True once Muse has accepted it.
-    func say(_ message: String) async -> Bool {
+    /// Finds the side chat for Skydive, and starts it when there is none yet. Nil when Muse did not confirm one.
+    func sideChat() async -> String? {
+        for attempt in 0..<MuseSideChat.attempts {
+            let chat = MuseSideChat.id(for: computer, attempt: attempt)
+            switch await post("/chat/subscribe", ["session_id": chat], isLookup: true) {
+            case let status? where (200..<300).contains(status): return chat
+            case 404: break
+            default: return nil
+            }
+            if await say(MuseSideChat.opening, in: chat) { return chat }
+            // Muse may not bring back a chat the user deleted, so the next one gets a new name.
+        }
+        return nil
+    }
+
+    /// Posts a message in one of the user's own Muse chats, as if they had written it. True once Muse has accepted it.
+    func say(_ message: String, in chat: String) async -> Bool {
+        let status = await post("/chat/stream", ["message": message, "output_modality": "text", "device_id": record.node_id, "session_id": chat])
+        return status.map((200..<300).contains) ?? false
+    }
+
+    /// The status Muse answers with, or nil without an answer. A lookup is closed as soon as Muse has answered.
+    private func post(_ path: String, _ message: [String: Any], isLookup: Bool = false) async -> Int? {
         guard registered, let socket, let transport,
-              let body = try? JSONSerialization.data(withJSONObject: ["message": message, "output_modality": "text", "device_id": record.node_id]),
-              let request = try? transport.encryptHttpRequest(method: "POST", path: "/chat/stream", body: body, headers: [
+              let body = try? JSONSerialization.data(withJSONObject: message),
+              let request = try? transport.encryptHttpRequest(method: "POST", path: path, body: body, headers: [
                   MuseHeader(key: "Content-Type", value: "application/json"), MuseHeader(key: "x-request-id", value: UUID().uuidString.lowercased()),
                   MuseHeader(key: "x-app-id", value: "musegadget"),
-              ]) else { return false }
-        return await withCheckedContinuation { continuation in
+              ] + (isLookup ? [MuseHeader(key: "Accept", value: "application/x-ndjson")] : [])) else { return nil }
+        let sent = transmit(request.frames, over: socket)
+        let status = await withCheckedContinuation { continuation in
             waiting[request.streamId] = continuation
             Task { @MainActor in
-                do { try await transmit(request.frames, over: socket).value } catch { finish(request.streamId, false) }
+                do { try await sent.value } catch { finish(request.streamId, nil) }
                 try? await Task.sleep(for: .seconds(20))
-                finish(request.streamId, false)
+                finish(request.streamId, nil)
             }
         }
+        if isLookup, status != 404, self.socket === socket, let frames = try? transport.encryptReset(streamId: request.streamId) {
+            _ = transmit(frames, over: socket)
+        }
+        return status
     }
-    private var waiting: [Int64: CheckedContinuation<Bool, Never>] = [:]
+    private var waiting: [Int64: CheckedContinuation<Int?, Never>] = [:]
     private var registered = false
 
     private func answer(_ frame: MuseServiceFrame) {
         switch frame.payload {
-        case .response(let reply): finish(frame.streamId, (200..<300).contains(reply.status))
-        case .reset: finish(frame.streamId, false)
+        case .response(let reply): finish(frame.streamId, Int(reply.status))
+        case .reset: finish(frame.streamId, nil)
         default: break
         }
     }
-    private func finish(_ stream: Int64, _ accepted: Bool) { waiting.removeValue(forKey: stream)?.resume(returning: accepted) }
+    private func finish(_ stream: Int64, _ status: Int?) { waiting.removeValue(forKey: stream)?.resume(returning: status) }
 
     /// Encrypted frames carry a counter, so another message must not slip in between.
     private func transmit(_ frames: [Data], over socket: URLSessionWebSocketTask) -> Task<Void, any Error> {

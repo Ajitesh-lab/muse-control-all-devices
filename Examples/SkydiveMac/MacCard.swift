@@ -17,10 +17,21 @@ struct MacFace: Equatable {
     var taught = false
     var history = [MacSession.Entry]()
     var talk = MuseTalk.State.off
+    /// What Muse is saying right now.
     var caption = ""
+    var isWorking = false
     /// The user moved the mouse, so Muse keeps its hands off.
     var yours = false
     var needsMicrophone = false
+    /// The user has never started Muse here, so the pill says how.
+    var isNew = false
+
+    /// Everything that may move the glass. New words in a caption only replace the old ones.
+    var shape: MacFace {
+        var shape = self
+        shape.caption = caption.isEmpty ? "" : "…"
+        return shape
+    }
 }
 
 struct MacActions {
@@ -34,29 +45,34 @@ struct MacCard: View {
     let act: MacActions
     @State var expanded = false
     @State private var copied = false
-    @Namespace private var glass
+    @State private var isPointed = false
     @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     private let soft = Color.primary.opacity(0.78)
     private var isBar: Bool { face.step == .running || face.step == .ready }
-    private var isPill: Bool { isBar && !expanded && face.question == nil && face.problem.isEmpty }
+    private var isPill: Bool { isBar && !expanded && face.question == nil && face.problem.isEmpty && !face.needsMicrophone }
+    private var spring: Animation? { still ? nil : .smooth(duration: 0.35) }
 
     var body: some View {
-        GlassEffectContainer {
-            VStack(alignment: .leading, spacing: 16) {
-                if isBar { MacBar(face: face, act: act, expanded: expanded, toggle: { expanded.toggle() }, soft: soft) } else { header }
-                if !isPill { content.transition(.opacity) }
-            }
-            .padding(isPill ? 10 : 18)
-            .frame(width: !isBar ? 360 : face.step == .running ? 440 : 392)
-            .glassEffect(.regular, in: .rect(cornerRadius: isPill ? 29 : 30))
-            .glassEffectID("card", in: glass)
+        VStack(alignment: .leading, spacing: 16) {
+            if isBar { MacBar(face: face, act: act, expanded: expanded, isCard: !isPill, showsControls: isPointed || voiceOver, toggle: { expanded.toggle() }) } else { header }
+            if !isPill { content.transition(.blurReplace) }
         }
+        .padding(.horizontal, isPill ? 12 : 18).padding(.vertical, isPill ? 8 : 18)
+        .frame(minHeight: 44)
+        .frame(width: isPill ? nil : 340)
+        .glassEffect(.regular.interactive(isPill), in: .rect(cornerRadius: isPill ? 22 : 28))
+        .contentShape(.rect(cornerRadius: isPill ? 22 : 28))
+        .gesture(WindowDragGesture())
+        .onHover { isPointed = $0 }
+        .contextMenu { Button("Hide Skydive", action: act.close) }
         .padding(18)
         .fixedSize()
-        .animation(still ? nil : .spring(duration: 0.38, bounce: 0.18), value: isPill)
-        .animation(still ? nil : .smooth(duration: 0.25), value: face)
-        .animation(still ? nil : .spring(duration: 0.38, bounce: 0.18), value: expanded)
+        .animation(spring, value: isPill)
+        .animation(spring, value: isPointed)
+        .animation(spring, value: expanded)
+        .animation(still ? nil : .smooth(duration: 0.25), value: face.shape)
         // Until Muse has been taught, show the offer once it is there to hear it.
         .onChange(of: face.connected) { if face.connected, !face.taught, face.talk == .off { expanded = true } }
         .onChange(of: face.step) { if face.step != .running { expanded = false } }
@@ -76,7 +92,7 @@ struct MacCard: View {
                     .font(.system(size: 12)).foregroundStyle(soft).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
-            MacIcon(name: "xmark", label: "Hide. Open it again from the menu bar.", soft: soft, action: act.close)
+            MacIcon(name: "xmark", label: "Hide. Open it again from the menu bar.", action: act.close)
         }
     }
 
@@ -137,14 +153,14 @@ struct MacCard: View {
 
     private var ready: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Skydive hears you only while the bar is listening. Banking and passwords stay off limits.")
+            Text("Muse hears you only while the microphone is on. Banking and passwords stay off limits.")
                 .font(.system(size: 12)).foregroundStyle(soft).fixedSize(horizontal: false, vertical: true)
             wide("Start without talking", "iphone", act.start).disabled(!face.canRead)
             HStack {
-                Text("For asking from your phone.").font(.system(size: 12)).foregroundStyle(soft)
+                Button("Hide", action: act.close)
                 Spacer()
-                Button("Unlink…", action: act.unlink).buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(soft)
-            }
+                Button("Unlink…", action: act.unlink)
+            }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(soft)
         }
     }
 
@@ -159,7 +175,7 @@ struct MacCard: View {
                     if !entry.reason.isEmpty { Text(entry.reason).font(.system(size: 12)).foregroundStyle(soft).fixedSize(horizontal: false, vertical: true).padding(.leading, 23) }
                 } }
             }
-            Text("Press Escape twice to stop everything. Move the mouse to take over.").font(.system(size: 12)).foregroundStyle(soft)
+            Text("Escape twice stops everything. Move the mouse to take over.").font(.system(size: 12)).foregroundStyle(soft)
         }
     }
 
@@ -170,7 +186,7 @@ struct MacCard: View {
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 Text(face.lesson == .failed ? "That did not reach Muse. Try again in a moment."
-                     : "Does Muse talk too much, or ask for an extension? This posts a message in your Muse chat asking it to remember how you like it.")
+                     : "Does Muse talk too much, or ask for an extension? This posts a message in your Skydive side chat asking it to remember how you like it.")
                     .font(.system(size: 12)).foregroundStyle(soft).fixedSize(horizontal: false, vertical: true)
                 wide(face.lesson == .sending ? "Sending…" : face.taught ? "Remind Muse again" : "Teach Muse to remember", "brain", act.teach).disabled(face.lesson == .sending)
             }
@@ -191,7 +207,7 @@ struct MacCard: View {
 
     private func ask(_ question: MacFace.Question) -> some View {
         let (title, text, yes, no): (String, String, String, String) = switch question {
-        case .start: ("Let Muse use this Mac?", "Until you stop, your Muse account can see the app in front, and click and type in it. While the microphone button is green, it also hears you. All of this is sent to Meta’s Muse service. Muse can make mistakes. The Mac stays awake meanwhile.", "Start", "Cancel")
+        case .start: ("Let Muse use this Mac?", "Until you stop, your Muse account can see the app in front, and click and type in it. While the microphone is on, it also hears you. All of this is sent to Meta’s Muse service. Muse can make mistakes. The Mac stays awake meanwhile.", "Start", "Cancel")
         case .use(let account): ("Use this Muse link?", "A link\(account) has arrived. Agree only if you just ran the linking command yourself. That account can use this Mac whenever you press Start.", "Link this Mac", "Not mine")
         case .unlink: ("Unlink Muse from this Mac?", "Remove “\(MacCatalog.displayName)” in the Muse app as well.", "Unlink", "Cancel")
         }
@@ -236,7 +252,7 @@ struct MacButtonStyle: ButtonStyle {
                 .background(style.fill.map { AnyShapeStyle($0.gradient) } ?? AnyShapeStyle(.primary.opacity(hovers ? 0.18 : 0.11)), in: .capsule)
                 .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.75))
                 .brightness(hovers && style.fill != nil ? 0.06 : 0)
-                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .scaleEffect(configuration.isPressed ? 0.94 : 1)
                 .opacity(isEnabled ? 1 : 0.55)
                 .contentShape(.capsule)
                 .onHover { hovers = $0 }

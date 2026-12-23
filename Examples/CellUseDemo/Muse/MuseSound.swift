@@ -20,6 +20,12 @@
     static var isTalking = false
 
     static func activate() throws {
+        let isTalking = isTalking
+        try MuseSoundQueue.shared.sync { try apply(isTalking: isTalking) }
+    }
+
+    /// Call this only on `MuseSoundQueue`.
+    nonisolated static func apply(isTalking: Bool) throws {
         let session = AVAudioSession.sharedInstance()
         // Mixing lets music or a video start without ending the call.
         if isTalking {
@@ -34,7 +40,10 @@
 
 /// The microphone and the speaker for a call. Echo cancellation lets the user talk over Muse.
 @MainActor final class MuseSound {
-    struct Failure: Error { let message: String }
+    struct Failure: Error {
+        let message: String
+        static let notReady = Failure(message: "The microphone is not ready. Reconnect it and try again.")
+    }
 
     /// 40 ms of 24 kHz sound from the microphone.
     var onFrame: ((Data) -> Void)?
@@ -52,55 +61,114 @@
     private static let echoTail = 0.25
     /// What was said just before the interruption was noticed, so Muse does not miss the first word.
     private static let recentFrames = 14
-    private static let upgrades = [0.8, 2, 5]
-    private var engine: AVAudioEngine?
-    private var player: AVAudioPlayerNode?
+    /// Seconds before each try to open the microphone.
+    private static let waits = [0, 0.3, 0.6, 1, 1.5, 2]
+    /// The first tries use echo cancellation. Some microphones and speakers cannot be combined for it.
+    #if os(iOS)
+    private static let echoTries = 4
+    #else
+    private static let echoTries = 1
+    #endif
+    /// Several changes arrive together when the sound switches over.
+    private static let settleDelay = 0.3
+    private static let notStarted = "The microphone could not be started. Check it in Settings and try again."
+    /// Up to 10 seconds of Muse's voice, kept while the sound is switching over.
+    private static let heldLimit = Int(rate) * 2 * 10
+    private var engine: MuseEngine?
     private var frames: Task<Void, Never>?
     private var changes: (any NSObjectProtocol)?
     private var interruptions = [any NSObjectProtocol]()
     private var cancelsEcho = false
     private var ear = MuseEar()
     private var recent = [Data]()
-    private var upgrade: Task<Void, Never>?
+    private var resuming: Task<Void, Never>?
     private var report = MuseSoundReport()
-    private var waiting = 0, generation = 0, lastHeard = Date.distantPast
+    private var held = Data()
+    private var opening = 0, waiting = 0, generation = 0, lastHeard = Date.distantPast
 
-    func start() throws(Failure) {
+    /// Headphones need a moment to switch their microphone on. Until then iOS reports none, or refuses to start it.
+    func start() async throws(Failure) {
         close()
+        opening += 1
+        let turn = opening
         #if os(iOS)
         MuseAudioSession.isTalking = true
-        do { try MuseAudioSession.activate() } catch { throw Failure(message: "Another app is using the microphone. End that call and try again.") }
         watchInterruptions()
         #endif
-        do { try open(cancelEcho: true) } catch {
-            close()
-            report.echoProblem = "\((error as NSError).domain) \((error as NSError).code)"
-            // Some microphones and speakers cannot be combined for it.
-            do { try open(cancelEcho: false) } catch {
-                close()
-                throw error as? Failure ?? Failure(message: "The microphone could not be started. Check it in Settings and try again.")
-            }
+        var problem = Failure(message: Self.notStarted)
+        for (attempt, wait) in Self.waits.enumerated() {
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            // Stopped, or started again, while waiting.
+            guard turn == opening else { return }
+            do throws(Failure) { try await open(cancelEcho: attempt < Self.echoTries, turn); break } catch { problem = error }
+        }
+        guard turn == opening else { return }
+        guard engine != nil else {
+            report.save()
+            throw problem
         }
         report.cancelsEcho = cancelsEcho
         report.usesHeadphones = Self.usesHeadphones
-        #if os(iOS)
-        if !cancelsEcho { retryEcho() }
-        #endif
+        playHeld()
+        // iOS may have switched the sound over in the meantime.
+        keepRunning()
     }
 
-    /// Echo cancellation can fail while the iPhone is still switching its sound over. Without it Muse is hard to interrupt.
-    private func retryEcho() {
-        guard upgrade == nil else { return }
-        upgrade = Task { [weak self] in
-            for delay in Self.upgrades {
-                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-                while self?.isPlaying == true { do { try await Task.sleep(for: .seconds(0.2)) } catch { return } }
-                guard let self, self.engine != nil else { return }
-                do throws(Failure) { try self.start() } catch { self.onTrouble?(error.message); return }
-                if self.cancelsEcho { break }
-            }
-            self?.upgrade = nil
+    private func open(cancelEcho: Bool, _ turn: Int) async throws(Failure) {
+        #if os(iOS)
+        do { try await MuseSoundQueue.run { try MuseAudioSession.apply(isTalking: true) } } catch {
+            report.note(error)
+            throw Failure(message: "Another app is using the microphone. End that call and try again.")
         }
+        guard turn == opening else { return }
+        #endif
+        guard AVCaptureDevice.default(for: .audio) != nil else { throw Failure(message: "No microphone found. Connect your AirPods or a headset.") }
+        let (sound, feed) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(150))
+        let next = MuseEngine(feed: feed)
+        do { try await next.open(cancelEcho: cancelEcho) } catch {
+            next.close()
+            if turn == opening { report.note(error) }
+            throw error as? Failure ?? Failure(message: Self.notStarted)
+        }
+        guard turn == opening else { next.close(); return }
+        engine = next
+        cancelsEcho = cancelEcho
+        frames = Task { [weak self] in for await frame in sound { self?.hear(frame) } }
+        changes = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: next.engine, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.keepRunning() }
+        }
+    }
+
+    /// Headphones were put in or taken out, or iOS switched the sound over for the call.
+    private func keepRunning() {
+        resuming?.cancel()
+        let turn = opening
+        resuming = Task { [weak self] in
+            for wait in [Self.settleDelay] + Self.waits.dropFirst() {
+                do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+                guard let self, turn == self.opening, let engine = self.engine else { return }
+                if engine.isRunning { return }
+                self.dropPlaying()
+                do {
+                    try await engine.resume()
+                    guard turn == self.opening else { return }
+                    self.report.resumes += 1
+                    self.report.usesHeadphones = Self.usesHeadphones
+                    self.playHeld()
+                    return
+                } catch { if turn == self.opening { self.report.note(error) } }
+            }
+            // This one cannot go on. A new one may.
+            guard let self, turn == self.opening else { return }
+            self.resuming = nil
+            do throws(Failure) { try await self.start() } catch { self.onTrouble?(error.message) }
+        }
+    }
+
+    private func playHeld() {
+        let missed = held
+        held = Data()
+        if !missed.isEmpty { play(missed) }
     }
 
     /// Muse's voice cannot come back through the microphone.
@@ -117,7 +185,8 @@
     func wasNoise() { ear.wasWrong(); report.noises += 1 }
 
     func stop() {
-        upgrade?.cancel(); upgrade = nil
+        opening += 1
+        held = Data()
         if engine != nil { report.save() }
         report = MuseSoundReport()
         ear = MuseEar()
@@ -129,7 +198,7 @@
         guard MuseAudioSession.isTalking else { return }
         MuseAudioSession.isTalking = false
         // This fails during a phone call. The keep-alive sound tries again after it.
-        try? MuseAudioSession.activate()
+        MuseSoundQueue.shared.async { try? MuseAudioSession.apply(isTalking: false) }
         #endif
     }
 
@@ -150,63 +219,19 @@
     private func close() {
         if let changes { NotificationCenter.default.removeObserver(changes) }
         changes = nil
+        resuming?.cancel(); resuming = nil
         frames?.cancel(); frames = nil
+        recent = []
+        engine?.close()
+        engine = nil
+        dropPlaying()
+    }
+
+    /// Forgets what was about to be heard.
+    private func dropPlaying() {
         generation += 1
         waiting = 0
-        recent = []
-        engine?.inputNode.removeTap(onBus: 0)
-        player?.stop()
-        engine?.stop()
-        engine = nil; player = nil
         isPlaying = false
-    }
-
-    private func open(cancelEcho: Bool) throws {
-        guard AVCaptureDevice.default(for: .audio) != nil else { throw Failure(message: "No microphone found. Connect your AirPods or a headset.") }
-        let engine = AVAudioEngine(), player = AVAudioPlayerNode()
-        self.engine = engine
-        self.player = player
-        let input = engine.inputNode
-        if cancelEcho {
-            try input.setVoiceProcessingEnabled(true)
-            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: true, duckingLevel: .min)
-        }
-        cancelsEcho = cancelEcho
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0, let tap = MuseMicrophone(from: format),
-              let voice = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Self.rate, channels: 1, interleaved: false) else {
-            throw Failure(message: "The microphone is not ready. Reconnect it and try again.")
-        }
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: voice)
-        let (sound, feed) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(150))
-        Self.listen(input, format, tap, feed)
-        engine.prepare()
-        try engine.start()
-        player.play()
-        frames = Task { [weak self] in for await frame in sound { self?.hear(frame) } }
-        changes = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reopen() }
-        }
-    }
-
-    /// The sound system calls this on its own thread, so nothing here may belong to the main one.
-    private nonisolated static func listen(_ input: AVAudioInputNode, _ format: AVAudioFormat, _ microphone: MuseMicrophone, _ feed: AsyncStream<Data>.Continuation) {
-        input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate * 0.04), format: format) { buffer, _ in
-            for frame in microphone.frames(buffer) { feed.yield(frame) }
-        }
-    }
-
-    /// AirPods were put in or taken out.
-    private var reopening: Task<Void, Never>?
-    private func reopen() {
-        reopening?.cancel()
-        reopening = Task { [weak self] in
-            // Several changes arrive together.
-            do { try await Task.sleep(for: .seconds(0.4)) } catch { return }
-            guard let self, let engine = self.engine, !engine.isRunning else { return }
-            do throws(Failure) { try self.start() } catch { self.onTrouble?(error.message) }
-        }
     }
 
     private func hear(_ frame: Data) {
@@ -234,7 +259,11 @@
     }
 
     func play(_ sound: Data) {
-        guard let player, let engine, engine.isRunning else { return }
+        guard let engine, engine.isRunning else {
+            held = Data((held + sound).suffix(Self.heldLimit))
+            return
+        }
+        let player = engine.player
         if waiting == 0, let pause = Self.buffer(Data(count: Int(Self.rate * Self.cushion) * 2)) { player.scheduleBuffer(pause, completionHandler: nil) }
         // Small pieces, so the bars follow the voice.
         let size = MuseCallRules.frameBytes
@@ -259,11 +288,12 @@
 
     /// Silences Muse at once, because the user started talking.
     func flush() {
-        generation += 1
-        waiting = 0
-        player?.stop()
-        if engine?.isRunning == true { player?.play() }
-        isPlaying = false
+        held = Data()
+        if let engine, engine.isRunning {
+            engine.player.stop()
+            engine.player.play()
+        }
+        dropPlaying()
     }
 
     private static func buffer(_ sound: Data) -> AVAudioPCMBuffer? {
@@ -293,10 +323,18 @@
 /// Numbers about the last call's sound, for finding out why Muse could not be interrupted. No sound and no words.
 struct MuseSoundReport: Codable {
     var cancelsEcho = false, usesHeadphones = false
-    var echoProblem = ""
+    /// The iPhone's own error codes from opening the microphone, oldest first.
+    var problems = [String]()
     var interruptions = 0, noises = 0
+    /// How often the sound carried on after iOS switched it over.
+    var resumes = 0
     /// How loud the microphone was while Muse talked: how often each tenth from 0 to 1 came up.
     var levels = [Int](repeating: 0, count: 11)
+
+    mutating func note(_ error: any Error) {
+        let text = (error as? MuseSound.Failure)?.message ?? "\((error as NSError).domain) \((error as NSError).code)"
+        problems = Array((problems + [text]).suffix(20))
+    }
 
     mutating func hear(_ level: Double) { levels[min(max(Int(level * 10), 0), 10)] += 1 }
 

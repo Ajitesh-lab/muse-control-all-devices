@@ -2,140 +2,68 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-private struct Badge: View {
-    let size: CGFloat
-    var turns = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var body: some View {
-        ZStack {
-            SkydiveEmblem(size:size,compact:true)
-                .rotationEffect(.degrees(reduceMotion ? 0 : Double(turns)*36))
-                .animation(reduceMotion ? nil : .smooth(duration:0.46),value:turns)
-            // Keep the original center aligned. Blend outside the cursor's
-            // full radius so no rotated cursor edges peek through.
-            SkydiveEmblem(size:size,compact:true)
-                .mask {
-                    RadialGradient(colors:[.black,.clear],center:.center,
-                                   startRadius:size*0.29,endRadius:size*0.36)
+@main struct SkydiveWidget: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: SkydiveAttributes.self) { context in
+            HStack(spacing: 14) {
+                Mark(state: context.state, height: 34)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(context.state.title).font(.headline).contentTransition(.opacity)
+                    Text("Muse can see and use this iPhone").font(.subheadline).foregroundStyle(.secondary)
                 }
-                .accessibilityHidden(true)
+                Spacer(minLength: 0)
+                TalkButton(voice: context.state.voice)
+            }.padding(18)
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) { Mark(state: context.state, height: 34).frame(maxHeight: .infinity) }
+                DynamicIslandExpandedRegion(.trailing) { TalkButton(voice: context.state.voice) }
+                DynamicIslandExpandedRegion(.center) {
+                    Text(context.state.title).font(.headline).contentTransition(.opacity).frame(maxHeight: .infinity)
+                }
+            } compactLeading: {
+                Mark(state: context.state, height: 20)
+            } compactTrailing: {
+                // The microphone being on must never be a surprise.
+                Image(systemName: context.state.voice == .off ? "mic.slash.fill" : "mic.fill").font(.caption)
+                    .foregroundStyle(context.state.voice == .off ? Color.secondary : .green)
+                    .accessibilityLabel(context.state.voice == .off ? "Microphone off" : "Microphone on")
+            } minimal: {
+                Mark(state: context.state, height: 20)
+            }
         }
     }
 }
 
-@main struct SkydiveWidget: Widget {
-    var body: some WidgetConfiguration {
-        ActivityConfiguration(for:SkydiveAttributes.self) { context in
-            HStack(spacing:14) {
-                Badge(size:48,turns:context.state.turns)
-                VStack(alignment:.leading,spacing:3) {
-                    HStack(spacing:6) {
-                        Text("Skydive").font(.headline)
-                        if let note = context.state.feedbackNote, note.needsAlert {
-                            Text(context.state.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        }
-                    }
-                    if let issue = context.state.issue {
-                        Text(issue.title).font(.subheadline).foregroundStyle(.secondary)
-                    } else if let note = context.state.feedbackNote, note.needsAlert {
-                        Text(verbatim:note.text).font(.subheadline).lineLimit(3).privacySensitive()
-                    } else {
-                        Text(context.state.sharingActive ? "Muse can see and use this iPhone" : context.state.title)
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                if context.state.sharingActive { TalkButton(voice:context.state.voice) }
-            }.padding(18)
-        } dynamicIsland: { context in
-            DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { Badge(size:40,turns:context.state.turns) }
-                DynamicIslandExpandedRegion(.trailing) {
-                    if context.state.sharingActive { TalkButton(voice:context.state.voice) }
-                }
-                DynamicIslandExpandedRegion(.center) {
-                    VStack(spacing:3) {
-                        Text("Skydive").font(.headline)
-                        Text(context.state.voice == .off ? context.state.title : context.state.voice.title)
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment:.leading,spacing:4) {
-                        if let issue = context.state.issue {
-                            Text(issue.hint).font(.caption).foregroundStyle(.secondary)
-                        }
-                        if case .feedback(let note) = context.state.phase {
-                            Text(verbatim:note.text)
-                                .font(.subheadline).lineLimit(5).privacySensitive()
-                                .fixedSize(horizontal:false,vertical:true)
-                                .frame(maxWidth:.infinity,alignment:.leading)
-                        }
-                    }
-                    .padding(.horizontal,8).padding(.bottom,6)
-                }
-            } compactLeading: {
-                Badge(size:22,turns:context.state.turns)
-            } compactTrailing: {
-                if context.state.issue != nil {
-                    Image(systemName:"exclamationmark.circle").foregroundStyle(.orange)
-                        .accessibilityLabel(context.state.title)
-                } else if let note = context.state.feedbackNote, note.needsAlert {
-                    HStack(spacing:3) {
-                        if note.kind == .done {
-                            Image(systemName:"checkmark.circle.fill")
-                                .font(.caption2).foregroundStyle(Color.green)
-                        } else if note.kind == .help {
-                            Image(systemName:"exclamationmark.circle.fill")
-                                .font(.caption2).foregroundStyle(Color.orange)
-                        }
-                        Text(verbatim:note.islandText)
-                            .font(.caption2.weight(.semibold))
-                            .lineLimit(1)
-                            .privacySensitive()
-                    }
-                    .accessibilityLabel(note.text)
-                } else if context.state.sharingActive {
-                    Image(systemName:context.state.voice.symbol).font(.caption)
-                        .foregroundStyle(context.state.voice == .off ? Color.secondary : .cyan)
-                        .accessibilityLabel(context.state.voice.title)
-                } else if context.state.phase == .ready {
-                    Image(systemName:"ellipsis")
-                } else {
-                    Image(systemName:"pause.fill").font(.caption2).foregroundStyle(.secondary)
-                }
-            } minimal: {
-                if let note = context.state.feedbackNote, note.needsAlert {
-                    let symbol = note.kind == .done ? "checkmark.circle.fill"
-                        : (note.kind == .help ? "exclamationmark.circle.fill" : "bubble.left.fill")
-                    let tint: Color = note.kind == .done ? .green
-                        : (note.kind == .help ? .orange : .cyan)
-                    Image(systemName:symbol)
-                        .font(.caption2)
-                        .foregroundStyle(tint)
-                        .accessibilityLabel(note.text)
-                } else {
-                    Badge(size:22,turns:context.state.turns)
-                }
-            }
-        }
+/// The wave. iOS does not let it move all the time here, so it changes height and colour instead.
+private struct Mark: View {
+    let state: SkydiveAttributes.ContentState
+    let height: Double
+
+    var body: some View {
+        MuseBars(heights: state.tone.isMoving ? MuseBars.raised : MuseBars.resting)
+            .fill(state.tone.colour)
+            .frame(width: height * 4 / 3, height: height)
+            .accessibilityElement().accessibilityLabel(state.title)
     }
 }
 
 /// Turns the microphone on or off from any app.
 private struct TalkButton: View {
     let voice: SkydiveAttributes.Voice
+
     var body: some View {
         if voice == .off {
-            Button(intent:StartTalkingIntent()) { label("mic.fill",.blue) }
+            Button(intent: StartTalkingIntent()) { label("mic.fill", .blue) }
                 .buttonStyle(.plain).accessibilityLabel("Talk to Muse")
         } else {
-            Button(intent:StopTalkingIntent()) { label("mic.slash.fill",.red) }
+            Button(intent: StopTalkingIntent()) { label("mic.slash.fill", .red) }
                 .buttonStyle(.plain).accessibilityLabel("Stop talking")
         }
     }
-    private func label(_ symbol: String,_ color: Color) -> some View {
-        Image(systemName:symbol).font(.body.weight(.semibold)).foregroundStyle(.white)
-            .frame(width:44,height:44).background(color,in:Circle())
+
+    private func label(_ symbol: String, _ colour: Color) -> some View {
+        Image(systemName: symbol).font(.body.weight(.semibold)).foregroundStyle(.white)
+            .frame(width: 44, height: 44).background(colour, in: Circle())
     }
 }

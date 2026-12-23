@@ -85,7 +85,7 @@ struct PhoneSetup: View {
                 instructions
             }.padding(.horizontal,24).padding(.vertical,20).frame(maxWidth:.infinity)
         }
-        .background(LinearGradient(colors:[Color(red:0.9,green:0.95,blue:1),.white],startPoint:.top,endPoint:.bottom).ignoresSafeArea())
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .safeAreaInset(edge:.bottom) {
             if !busy && stage != .choose {
                 VStack(spacing:12) { buttons }.frame(maxWidth:.infinity)
@@ -206,8 +206,8 @@ struct PhoneSetup: View {
     private func primary(_ text:String, action:@escaping ()->Void) -> some View {
         Button(action:action) {
             Text(text).font(.headline).frame(maxWidth:.infinity,minHeight:56)
-                .foregroundStyle(.white).background(Color(red:0.14,green:0.35,blue:0.88),in:RoundedRectangle(cornerRadius:20))
-        }.disabled(model.closing)
+                .foregroundStyle(.white).contentShape(.capsule).glassEffect(.regular.tint(.blue).interactive(),in:.capsule)
+        }.buttonStyle(.plain).disabled(model.closing)
     }
 
     private func disconnect() {
@@ -305,7 +305,6 @@ struct PhoneSetup: View {
 
 private extension View {
     func card() -> some View {
-        padding(20).frame(maxWidth:.infinity).background(.white,in:RoundedRectangle(cornerRadius:24))
-            .shadow(color:.blue.opacity(0.07),radius:16,y:6)
+        padding(20).frame(maxWidth:.infinity).background(Color(.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:24))
     }
 }

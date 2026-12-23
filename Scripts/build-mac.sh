@@ -13,7 +13,8 @@ identity=${SKYDIVE_MAC_IDENTITY:-$(security find-identity -v -p codesigning | gr
 
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 swiftc -O -swift-version 6 -parse-as-library -target arm64-apple-macosx26.0 -module-name SkydiveMac \
-  Examples/CellUseDemo/Muse/{MuseNoise,MusePairing,MuseAPI,MuseChannel,MuseCall,MuseCallRules,MuseSound,MuseTalk,MuseLink,MuseVault,MuseScreen,MuseCommands}.swift \
+  Examples/SharedBrand/MuseTone.swift \
+  Examples/CellUseDemo/Muse/{MuseNoise,MusePairing,MuseAPI,MuseChannel,MuseCall,MuseCallRules,MuseEngine,MuseSound,MuseTalk,MuseWave,MuseLink,MuseVault,MuseScreen,MuseCommands,MuseJobs,MuseBusy}.swift \
   Runtime/Sources/PhoneProbeCore/ScreenMatch.swift Examples/SkydiveMac/*.swift -o "$app/Contents/MacOS/SkydiveMac"
 
 icon="$out/Skydive.iconset"; rm -rf "$icon"; mkdir -p "$icon"

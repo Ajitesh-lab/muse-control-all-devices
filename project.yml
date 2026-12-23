@@ -89,25 +89,6 @@ targets:
     platform: iOS
     sources:
       - path: Examples/CellUseDemo
-        # The former ChatGPT client. Kept for its host tests, not part of the app.
-        excludes:
-          - AccountUsage.swift
-          - AppLink.swift
-          - AudioHealth.swift
-          - BrowserLogin.swift
-          - GlideAccount.swift
-          - GlideCommands.swift
-          - GlideDiagnostics.swift
-          - GlideHome.swift
-          - GlideLive.swift
-          - MicrophoneCheck.swift
-          - ReplyInbox.swift
-          - ReplyPipeline.swift
-          - SessionActivity.swift
-          - SkydiveRenderer.swift
-          - SkydiveAudio.h
-          - SkydiveAudio.m
-          - Waveform.h
       - path: Examples/SharedBrand
       - path: Runtime/Sources/PhoneProbeRouting
       - path: THIRD_PARTY_NOTICES.md

@@ -3,9 +3,11 @@ import SwiftUI
 /// Connects the panel to the session, and asks before anything that matters.
 struct MacHome: View {
     let session: MacSession
+    let side: MacPanelSide
     let close: () -> Void
     let resized: (CGSize) -> Void
-    @AppStorage("muse.taught.v2") private var taught = false
+    @AppStorage(MacSession.consent) private var hasStarted = false
+    @AppStorage("muse.taught.v3") private var taught = false
     @State private var canSee = MacPermissions.canSee
     @State private var canControl = MacPermissions.canControl
     @State private var newLink: MusePairingRecord?
@@ -15,7 +17,7 @@ struct MacHome: View {
     var body: some View {
         MacCard(face: face, act: actions)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { resized($0) }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: side.alignment)
             .task { await watch() }
             .task { await session.prepare() }
             .onChange(of: session.lesson) { if session.lesson == .sent { taught = true } }
@@ -32,7 +34,9 @@ struct MacHome: View {
                            lesson: session.lesson, taught: taught, history: session.history)
         if case .waiting(let reason) = session.link.state { face.detail = reason }
         face.talk = session.talk.state
-        face.caption = session.talk.caption
+        face.caption = session.talk.isCaptionFresh ? session.talk.caption : ""
+        face.isWorking = session.isWorking
+        face.isNew = !hasStarted
         face.yours = session.isYours
         face.needsMicrophone = session.talk.needsMicrophone
         face.problem = !linkProblem.isEmpty && step == .link ? linkProblem : !session.talk.problem.isEmpty ? session.talk.problem : session.active ? "" : session.ending
@@ -93,7 +97,9 @@ struct MacHome: View {
             if canSee != MacPermissions.canSee { canSee.toggle() }
             if canControl != MacPermissions.canControl { canControl.toggle() }
             if !session.link.linked, !session.active, newLink == nil { newLink = MacStagedLink.load() }
-            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            // Only while setting up does anything here change from one second to the next.
+            let isWaiting = !canSee || !canControl || !session.link.linked
+            do { try await Task.sleep(for: .seconds(isWaiting ? 1 : 10)) } catch { return }
         }
     }
 

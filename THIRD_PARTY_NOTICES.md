@@ -36,9 +36,6 @@ The Apache-2.0 license for our original code does not replace dependency license
 
 ## Skydive iOS client
 
-The client adds the [WebRTC Swift package](https://github.com/stasel/WebRTC)
-pinned in project.yml. Its upstream third-party notices apply.
-
 The Skydive icon, mark, and visual references are from Skydive bundled with
 the ChatGPT macOS app. The app and README use those assets for this personal
 build. The repository's code license does not grant rights to third-party

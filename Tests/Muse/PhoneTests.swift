@@ -101,6 +101,49 @@ import Foundation
         expectEqual(device.log.last, "tap 0.8 0.6", "confirmed tap lands")
         expect(!ok(await phone.perform("phone.tap", ["label": "Missing"])), "missing label")
     }
+    do { // Longer tasks go on while Muse talks
+        let (device, phone) = fresh()
+        device.labels = [("General", 0.2, 0.3)]; device.installed = ["Notes"]
+        let steps: [[String: Any]] = [["command": "open", "name": "Notes"], ["command": "wait", "seconds": 0.3], ["command": "type", "text": "one"], ["command": "wait", "seconds": 0.3], ["command": "type", "text": "two"]]
+        let began = Date()
+        let start = await phone.perform("phone.run", ["steps": steps, "background": true])
+        expect(ok(start) && Date().timeIntervalSince(began) < 0.2, "a longer task starts and Muse is free at once: \(start)")
+        expect((start["payload"] as? [String: Any])?["job"] as? Int == 1, "it has a number")
+        let again = await phone.perform("phone.run", ["steps": steps, "background": true])
+        expect((again["payload"] as? [String: Any])?["already_running"] as? Bool == true, "asking twice does not do it twice")
+        let look = await phone.perform("phone.screen", ["include_image": false])
+        expect(ok(look) && !device.typed.contains("two"), "Muse can look at the screen in the middle of it")
+        expect(((look["payload"] as? [String: Any])?["tasks"] as? [[String: Any]])?.first?["state"] as? String == "running", "and hears how it is going")
+        expect(error(await phone.perform("phone.type", ["text": "oops"])).hasPrefix("busy"), "another action does not get in between")
+        expect(error(await phone.perform("phone.run", ["steps": [["command": "type", "text": "x"]], "background": true])).contains("open step"), "a second task has to open its own app")
+        let second: [[String: Any]] = [["command": "open", "name": "Notes"], ["command": "type", "text": "three"]]
+        expect(ok(await phone.perform("phone.run", ["steps": second, "background": true])), "a second task waits its turn")
+        // The connection dropping, as when an answer is broken off, does not touch either of them.
+        phone.dropWaiting()
+        let end = await phone.perform("phone.jobs", ["wait": 20])
+        expectEqual(device.typed, "onetwothree", "both tasks finish, in order")
+        expect((((end["payload"] as? [String: Any])?["tasks"] as? [[String: Any]]) ?? []).map { $0["state"] as? String } == ["done", "done"], "Muse is told: \(end)")
+        let quiet = await phone.perform("phone.jobs", [:])
+        expect((quiet["payload"] as? [String: Any])?["tasks"] == nil, "but only once")
+    }
+    do { // Stopping them
+        let (device, phone) = fresh()
+        device.labels = [("General", 0.2, 0.3)]; device.installed = ["Notes"]
+        let steps: [[String: Any]] = [["command": "open", "name": "Notes"], ["command": "wait", "seconds": 5], ["command": "type", "text": "no"]]
+        _ = await phone.perform("phone.run", ["steps": steps, "background": true])
+        try? await Task.sleep(for: .seconds(0.2))
+        expect(ok(await phone.perform("phone.jobs", ["cancel": "all"])), "the user can stop a task")
+        expect(ok(await phone.perform("phone.type", ["text": "free"])), "and the hands are free again")
+        _ = await phone.perform("phone.run", ["steps": steps + [["command": "wait", "seconds": 1]], "background": true, "again": true])
+        phone.cancel()
+        expect(phone.jobs.open.isEmpty, "ending the session stops everything")
+        try? await Task.sleep(for: .seconds(0.3))
+        expectEqual(device.typed, "free", "a stopped task types nothing")
+        let bad: [[String: Any]] = [["command": "open", "name": "Notes"], ["command": "tap", "label": "Missing"], ["command": "type", "text": "no"]]
+        _ = await phone.perform("phone.run", ["steps": bad, "background": true])
+        let end = await phone.perform("phone.jobs", ["wait": 20]), last = ((end["payload"] as? [String: Any])?["tasks"] as? [[String: Any]])?.last
+        expect(last?["state"] as? String == "stopped" && last?["stopped_at"] as? Int == 2, "a task that gets stuck says where: \(end)")
+    }
     do { // Typing
         let (device, phone) = fresh()
         let long = String(repeating: "Hello there. ", count: 8)

@@ -95,9 +95,8 @@ uses Developer Mode, saved pairing and prepared developer services. See
 
 ## What should I try first?
 
-The [scripted demos](demo.md) cover a Settings swipe, typing into a Notes draft
-and two Calculator taps that change `0` to `7` and then `77`. They show the action
-loop before you connect a model.
+[Other controls](demo.md) carries out one scroll, tap or typed text in the next app
+you open. It shows the action loop before you connect a model.
 
 ## What is the license?
 

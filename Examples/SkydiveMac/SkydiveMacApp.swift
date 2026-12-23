@@ -26,7 +26,7 @@ import SwiftUI
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         session.stepAside = { [weak self] in self?.panel.stepAside($0) ?? false }
-        // With another app on the same shortcut, the microphone button still works.
+        // With another app on the same shortcut, clicking the wave still works.
         _ = talkKey.start()
         show()
     }

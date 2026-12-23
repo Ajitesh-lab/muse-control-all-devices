@@ -1,6 +1,7 @@
 // Portions translated from the Muse Gadget SDK (linux/src/musegadget/voice_call.py and voice_gate.py, commit dfff3ea),
 // Copyright (c) Meta Platforms, Inc. and affiliates. Licensed under the Apache License, Version 2.0. See NOTICE.
 
+import CryptoKit
 import Foundation
 
 /// Decides which of Muse's speech may still be heard after the user interrupts.
@@ -17,8 +18,6 @@ struct MuseReplyGate {
     private var flushPlaying = false, flushWaiting = false
     private var wordsFenced = false
     private var wordSources = [String]()
-    /// The answer Muse is still working on, which an interruption cancels.
-    private(set) var openReply: String?
 
     var isConfirmed: Bool { confirmedTurn }
     var isHolding: Bool { fenced && item != nil && !blocked && !confirmedTurn }
@@ -32,11 +31,7 @@ struct MuseReplyGate {
     private mutating func replace(_ states: [State], with target: State) { ids = ids.mapValues { states.contains($0) ? target : $0 } }
 
     /// The app heard the user before Muse did. Nothing more is played until Muse hears them too, or `reopen`.
-    mutating func bargeIn() -> String? {
-        let reply = openReply
-        interrupt()
-        return reply
-    }
+    mutating func bargeIn() { interrupt() }
 
     /// Muse never heard anyone, so it was only a noise. New answers may play again. True if that was so.
     mutating func reopen() -> Bool {
@@ -46,7 +41,6 @@ struct MuseReplyGate {
     }
 
     private mutating func interrupt(_ next: String? = nil) {
-        openReply = nil
         fenced = true; wordsFenced = true
         ids = ids.mapValues { _ in .stale }
         item = next
@@ -88,9 +82,6 @@ struct MuseReplyGate {
         case "response.created":
             wordsFenced = false
             wordSources = []
-            openReply = Self.identifier((event["response"] as? [String: Any])?["id"]) ?? openReply
-        case "response.done", "response.cancelled":
-            if let openReply, Self.identifier((event["response"] as? [String: Any])?["id"]) == openReply { self.openReply = nil }
         default: break
         }
     }
@@ -131,12 +122,27 @@ struct MuseReplyGate {
     }
 }
 
+/// The one chat all Skydive calls happen in, so the user's main Muse chat stays free of them.
+enum MuseSideChat {
+    /// Sent once, because a chat only exists after its first message.
+    static let opening = "Skydive calls. This side chat is for my voice calls from Skydive, and for controlling my iPhone and Mac. Keep all of that here, not in my main chat. Just reply OK."
+    static let attempts = 3
+
+    /// Worked out from the user's Muse, so every device finds the same chat without having to share anything.
+    static func id(for computer: String, attempt: Int = 0) -> String {
+        var bytes = Array(SHA256.hash(data: Data("skydive-side-chat/\(attempt)/\(computer)".utf8)).prefix(16))
+        bytes[6] = bytes[6] & 0x0F | 0x80
+        bytes[8] = bytes[8] & 0x3F | 0x80
+        return NSUUID(uuidBytes: bytes).uuidString.lowercased()
+    }
+}
+
 enum MuseCallError: Error { case invalid, refused, dead }
 
 /// Turns what Muse sends during a call into what the app has to do. No network and no sound, so it can be tested.
 struct MuseCallRules {
     enum Action: Equatable {
-        case ready, play(Data), flush, reply, words(String), heard, thinking(Bool), hold(Bool), goodbye
+        case ready, play(Data), flush, reply, words(String), heard, thinking(Bool), hold(Bool), goodbye, wrongChat
     }
 
     static let sampleRate = 24_000
@@ -146,12 +152,14 @@ struct MuseCallRules {
     private static let maximumHeld = sampleRate * 2 * 5
 
     let callID: String
+    /// The chat the call has to be in. Nil accepts any.
+    let chat: String?
     private(set) var isReady = false
     private var gate = MuseReplyGate()
     private var held = [Action](), heldBytes = 0
     private var heardMuse = false
 
-    init(callID: String) { self.callID = callID }
+    init(callID: String, chat: String? = nil) { self.callID = callID; self.chat = chat }
 
     mutating func receive(_ event: [String: Any]) throws -> [Action] {
         guard let kind = event["type"] as? String else { throw MuseCallError.invalid }
@@ -163,6 +171,7 @@ struct MuseCallRules {
             return []
         case "hatch.voice.session":
             guard !isReady, event["call_id"] as? String == callID, let session = event["session_id"] as? String, !session.isEmpty else { throw MuseCallError.invalid }
+            if let chat, event["thread_id"] as? String != chat { return [.wrongChat] }
             isReady = true
             actions.append(.ready)
         case "hatch.voice.switch_input_hold":
@@ -207,12 +216,12 @@ struct MuseCallRules {
         return actions
     }
 
-    /// Silences Muse at once. Returns the answer to cancel, if Muse is still making one.
-    mutating func bargeIn() -> (actions: [Action], cancel: String?) {
-        let reply = gate.bargeIn()
+    /// Silences Muse at once. Only its voice: whatever Muse is doing goes on.
+    mutating func bargeIn() -> [Action] {
+        gate.bargeIn()
         var actions = [Action]()
         applyFlush(&actions)
-        return (actions + [.thinking(false)], reply)
+        return actions
     }
     mutating func reopen() -> Bool { gate.reopen() }
 

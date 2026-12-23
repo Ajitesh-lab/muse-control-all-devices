@@ -47,9 +47,13 @@ enum MacRequest: Equatable, Sendable {
     case wait(Double)
     case expect(String)
     case run([MacRequest])
+    /// Steps the device works through by itself while Muse talks.
+    case job([MacRequest])
+    case jobs(cancel: MuseJobPick?, wait: Double)
 
     static let maximumTextLength = 2000
     static let maximumSteps = 12
+    static let maximumJobSteps = 60
     static let maximumRepeats = 30
 
     /// Muse's parameters are untrusted. Reject anything incomplete before touching the Mac.
@@ -78,21 +82,27 @@ enum MacRequest: Equatable, Sendable {
         case "mac.expect":
             guard let text = params["text"] as? String, !MuseGuard.words(text).isEmpty else { throw MuseFailure("Give the text to look for.") }
             return .expect(text)
-        case "mac.run": return .run(try steps(params["steps"]))
+        case "mac.run":
+            let isJob = MuseRequest.flag(params["background"]) ?? false
+            let steps = try steps(params["steps"], limit: isJob ? maximumJobSteps : maximumSteps)
+            return isJob ? .job(steps) : .run(steps)
+        case "mac.jobs": return .jobs(cancel: try MuseRequest.pick(params["cancel"]), wait: min(40, max(0, MuseRequest.number(params["wait"]) ?? 0)))
         default: throw MuseFailure("Unknown command \(command.prefix(40)).")
         }
     }
 
     /// Every step is checked before the first one runs.
-    private static func steps(_ value: Any?) throws -> [MacRequest] {
+    private static func steps(_ value: Any?, limit: Int) throws -> [MacRequest] {
         let list = (value as? String).map { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } ?? value
         guard let steps = list as? [[String: Any]], !steps.isEmpty else {
             throw MuseFailure("Give steps as a JSON list, such as [{\"command\":\"open\",\"name\":\"Notes\"}].")
         }
-        guard steps.count <= maximumSteps else { throw MuseFailure("Send at most \(maximumSteps) steps at a time.") }
+        guard steps.count <= limit else {
+            throw MuseFailure("Send at most \(limit) steps at a time." + (limit < maximumJobSteps ? " With background=true, up to \(maximumJobSteps)." : ""))
+        }
         return try steps.enumerated().map { index, step in
             let name = (step["command"] as? String ?? "").replacingOccurrences(of: "mac.", with: "")
-            guard !["run", "screen"].contains(name) else {
+            guard !["run", "jobs", "screen"].contains(name) else {
                 throw MuseFailure("Step \(index + 1): \(name) cannot be a step. Nothing was done.")
             }
             do { return try parse("mac." + name, step) }

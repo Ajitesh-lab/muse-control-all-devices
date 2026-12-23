@@ -2,7 +2,7 @@
 
 One Muse account that can use all of your devices. Each device runs a small Skydive app that joins the account as a Muse device and offers commands, such as "open an app" or "text someone". No API keys and no server of our own.
 
-This started as [skydive-ios](https://github.com/JuanQuenga/skydive-ios), where ChatGPT controls the iPhone. Here, Muse does. The older ChatGPT files are still in the repo but are not part of the app. See `NOTICE` for credits. This is not an official Meta, OpenAI or Apple project.
+This started as [skydive-ios](https://github.com/JuanQuenga/skydive-ios), where ChatGPT controls the iPhone. Here, Muse does. See `NOTICE` for credits. This is not an official Meta, OpenAI or Apple project.
 
 ## Devices
 
@@ -23,23 +23,33 @@ Each device tells Muse this in `whenToUse` (`MuseCatalog.swift`, `MacCatalog.swi
 
 ## Talking on the Mac
 
-Control-Space, or the microphone button, starts a live voice call with the user's own Muse. There is nothing to type.
+Control-Space, or a click on the wave, starts a live voice call with the user's own Muse. There is nothing to type.
 
 - `MuseCall` opens its own encrypted connection for the call. `MuseCallRules` decides what may be heard, and is tested without a network. Both follow Meta's Muse Gadget SDK.
+- Every call, on every device, happens in one side chat, never in the user's main Muse chat. `MuseSideChat` works out its id from the user's Muse, so the iPhone and the Mac share it. `MuseLink` finds or starts the chat when it connects. A call that Muse puts in any other chat is ended.
 - `MuseSound` runs the microphone and speaker with echo cancellation, so the user can talk over Muse. Without it, the microphone rests while Muse speaks.
 - `MuseTalk` reconnects a dropped call and keeps what was said while connecting. It stops after 5 quiet minutes or when the Mac is locked.
 - Escape twice stops everything. Moving the mouse while Muse works stops the action, until the user speaks again or lets go for 10 seconds without a call.
+- The pill shows only the wave at rest. Each control does one thing: the wave switches the microphone, the square stops everything, the dots show more. Do not add a second button for the microphone. Words appear when Muse talks or the user has to know something. Stop stays visible while Muse can use the Mac. `MuseTone` holds the colours for every device.
 - Muse cannot press Control-Space, so it can never switch the microphone on itself.
 
 ## Talking on the iPhone
 
-**Talk to Muse** in Skydive starts phone control and the same live call as on the Mac. The call goes on in every other app.
+The microphone button in Skydive starts phone control and the same live call as on the Mac. The call goes on in every other app.
 
 - The Dynamic Island and Lock Screen have a microphone button. The **Talk to Muse** shortcut does the same and can be put on the Action button. It opens Skydive only when no session is running, because phone control has to start there.
 - `MuseAudioSession` is the only place that sets up the iPhone's sound. `MuseKeepAlive` plays silence all the time, and would switch the microphone off if it set it up itself.
-- Talking over Muse: `MuseEar` notices the user from the microphone's loudness, silences Muse at once and cancels its answer, without waiting for Muse to notice. The Interrupt button does the same. `Library/Caches/muse-sound.json` holds numbers about the last call's sound, with no sound and no words.
+- `MuseEngine` holds the microphone and speaker of a call. iOS stops the sound whenever headphones or the speaker take over, also right after a call starts. Always resume the same engine: building a new one makes iOS switch again, in an endless loop with no sound and a frozen screen. Starting and stopping runs on `MuseSoundQueue`, never on the main thread. `muse-sound.json` lists the iPhone's error codes, also when a call could not start.
+- Talking over Muse: `MuseEar` notices the user from the microphone's loudness and silences Muse at once, without waiting for Muse to notice. Tapping the wave does the same. `Library/Caches/muse-sound.json` holds numbers about the last call's sound, with no sound and no words.
 - `MuseRepeats` stops Muse from opening an app again that the user closed, or sending the same text twice within 90 seconds.
 - A phone call or Siri ends the call with Muse, because iOS may not give the microphone back in the background. The session goes on.
+
+## Talking while Muse works
+
+- Talking over Muse silences its voice only. `MuseCall.interrupt` does not send `response.cancel`, because that also cancels the task behind the answer.
+- `phone.run` and `mac.run` with `background=true` hand the device up to 60 steps (`MuseJobs`). They go on while Muse talks. Several tasks wait in line, because there is one pair of hands. Muse can look at the screen between two steps, and `phone.jobs` / `mac.jobs` shows progress or stops a task.
+- On the Mac, a longer task pauses while the user has the mouse and then goes on.
+- `MuseBusy` keeps "working" steady between two actions, so the pill and the Dynamic Island do not blink.
 
 ## How it fits together
 

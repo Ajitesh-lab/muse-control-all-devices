@@ -14,6 +14,7 @@ import ScreenCaptureKit
     var isActive = true
     /// The user is using the mouse themself.
     var isYours = false
+    var isPaused: Bool { isActive && isYours }
     private lazy var marker = MacMarker()
     private var woken = [pid_t: [String]]()
     private var apps: (at: Date, list: [(app: MacApp, url: URL)])?
@@ -23,7 +24,7 @@ import ScreenCaptureKit
 
     var blocker: String? {
         guard isActive else { return "The session has ended." }
-        if isYours { return "The user just took the mouse back. Stop, do not try again, and wait until they ask for something." }
+        if isYours { return "The user has the mouse right now. Do nothing until they speak. Then carry on with whatever was unfinished, unless they ask you to stop." }
         if MacPermissions.isLocked || CGDisplayIsAsleep(CGMainDisplayID()) != 0 { return "The Mac is locked or its screen is off. The user has to unlock it." }
         guard MacPermissions.canControl, MacPermissions.canSee else { return "Skydive is missing a macOS permission. The user has to open Skydive on the Mac." }
         return nil
@@ -89,8 +90,32 @@ import ScreenCaptureKit
                         address: address, secureInput: IsSecureEventInputEnabled(), isBrowser: isBrowser, problem: problem)
     }
 
+    /// What to photograph. Asking macOS for its list of windows is slow, and it stays the same while the same windows show.
+    private var shot: (pid: pid_t, windows: [UInt32], display: CGRect, at: Date, filter: SCContentFilter)?
+    private static let shotLife = 2.0
+
     /// Other apps' windows are never part of the picture, so nothing has to be painted over.
     func capture(_ front: MacFront) async throws -> CGImage {
+        let filter: SCContentFilter
+        if let shot, shot.pid == front.pid, shot.windows == front.windows, shot.display == display, -shot.at.timeIntervalSinceNow < Self.shotLife {
+            filter = shot.filter
+        } else {
+            let (made, isWhole) = try await self.filter(front)
+            filter = made
+            // A window that has only just opened may be missing. It has to be in the next picture, so do not keep this one.
+            shot = isWhole ? (front.pid, front.windows, display, Date(), made) : nil
+        }
+        let settings = SCStreamConfiguration()
+        let scale = CGFloat(filter.pointPixelScale)
+        settings.width = Int(display.width * scale)
+        settings.height = Int(display.height * scale)
+        settings.showsCursor = false
+        settings.ignoreShadowsDisplay = true
+        do { return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: settings) }
+        catch { shot = nil; throw error }
+    }
+
+    private func filter(_ front: MacFront) async throws -> (SCContentFilter, isWhole: Bool) {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let screen = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else { throw MuseFailure("The main display was not found.") }
         let menuLevel = Int(CGWindowLevelForKey(.mainMenuWindow))
@@ -99,14 +124,8 @@ import ScreenCaptureKit
                 || ($0.windowLayer == menuLevel && $0.title == "Menubar" && ($0.owningApplication?.bundleIdentifier ?? "").isEmpty)
         }
         guard !windows.isEmpty else { throw MuseFailure("The app in front has no window.") }
-        let filter = SCContentFilter(display: screen, including: windows)
-        let settings = SCStreamConfiguration()
-        let scale = CGFloat(filter.pointPixelScale)
-        settings.width = Int(display.width * scale)
-        settings.height = Int(display.height * scale)
-        settings.showsCursor = false
-        settings.ignoreShadowsDisplay = true
-        return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: settings)
+        let found = Set(windows.map(\.windowID))
+        return (SCContentFilter(display: screen, including: windows), front.windows.allSatisfy(found.contains))
     }
 
     // MARK: - What is where
@@ -149,7 +168,7 @@ import ScreenCaptureKit
             return try post(.move(point))
         }
         defer { marker.hide() }
-        let distance = hypot(end.x - start.x, end.y - start.y), time = min(0.12 + distance / 9000, 0.28)
+        let distance = hypot(end.x - start.x, end.y - start.y), time = min(0.1 + distance / 12000, 0.2)
         if distance > 2 {
             marker.aim(end)
             let began = CACurrentMediaTime()

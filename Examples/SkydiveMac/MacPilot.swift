@@ -59,12 +59,15 @@ enum MacEvent: Equatable, Sendable {
     func post(_ event: MacEvent) throws
     /// Moves the pointer there in a way the user can follow.
     func glide(to point: CGPoint, _ front: MacFront) async throws
+    /// The user has the mouse for now, and gives it back later.
+    var isPaused: Bool { get }
 }
 
 extension MacDevice {
     func glide(to point: CGPoint, _ front: MacFront) async throws { try post(.move(point)) }
     func bringForward(_ preferred: Int32?) -> Bool { false }
     func openApps() -> [String] { [] }
+    var isPaused: Bool { false }
 }
 
 /// Carries out one Muse command at a time.
@@ -114,8 +117,14 @@ extension MacDevice {
     private var current: UUID?
     /// The screen just before the last input. Shows whether that input has had an effect yet.
     private var before: [UInt8]?
+    private var typedLast = false
     /// The app Muse saw or opened last. Input goes nowhere else, even if the user has switched since.
     private var seen: Int32?
+    /// Longer tasks, which go on while Muse talks.
+    private(set) lazy var jobs = MuseJobs<MacRequest>(run: { [weak self] in
+        guard let self else { throw CancellationError() }
+        try await self.runStep($0, isFirst: $1)
+    }, explain: { Self.message($0) })
 
     init(device: any MacDevice, timing: Timing = Timing()) {
         self.device = device
@@ -126,6 +135,8 @@ extension MacDevice {
     func perform(_ command: String, _ params: [String: Any]) async -> [String: Any] {
         let request: MacRequest
         do { request = try MacRequest.parse(command, params) }
+        catch { return Self.failure(error) }
+        do { if let answer = try await answerJob(request) { return addingNews(["ok": true, "payload": answer]) } }
         catch { return Self.failure(error) }
         let previous = last
         let limit = MacCatalog.timeout(command) / 3
@@ -147,11 +158,70 @@ extension MacDevice {
         last = Task { _ = await work.value }
         let reply = await work.value
         running[id] = nil
-        return reply.body
+        return addingNews(reply.body)
+    }
+
+    // MARK: - Longer tasks
+
+    /// Everything about longer tasks is answered at once. Nil when `request` is an ordinary action.
+    private func answerJob(_ request: MacRequest) async throws -> [String: Any]? {
+        switch request {
+        case .job(let steps):
+            if !jobs.open.isEmpty {
+                // Another task will have left some other app in front by then.
+                guard case .open? = steps.first else { throw MuseFailure("Another task is still running. Start this one with an open step, so it does not depend on what is on the screen now.") }
+            }
+            return try jobs.start(steps).merging(["note": "This goes on by itself, also while you talk. Answer the user meanwhile."]) { $1 }
+        case let .jobs(pick, seconds):
+            if let pick { try jobs.cancel(pick) }
+            await jobs.wait(seconds)
+            return ["unfinished": jobs.open.count]
+        case .health, .screen, .expect: return nil
+        default:
+            guard jobs.open.isEmpty else {
+                throw MuseFailure("busy: Task \(jobs.open[0].id) is using the Mac, and it goes on. To do this next, send it as mac.run with background=true. To stop the task first, use mac.jobs with cancel.")
+            }
+            return nil
+        }
+    }
+
+    /// One step of a longer task. It takes its turn among the commands, so Muse can look at the screen between two steps.
+    private func runStep(_ request: MacRequest, isFirst: Bool) async throws {
+        while true {
+            // The user has the mouse. The task waits and then goes on where it was.
+            while device.isPaused { try await Task.sleep(for: .seconds(timing.poll * 4)) }
+            do { return try await takeTurn(request, isFirst: isFirst) }
+            // Exactly this refusal means that the step had not touched anything yet.
+            catch let failure as MuseFailure where device.isPaused && failure.message == device.blocker { continue }
+        }
+    }
+
+    private func takeTurn(_ request: MacRequest, isFirst: Bool) async throws {
+        let previous = last
+        let work = Task { @MainActor in
+            await previous?.value
+            try Task.checkCancellation()
+            if isFirst { try await self.leaveBlockedApp(for: request) } else { try await self.settle(since: Date()) }
+            try await self.act(request, patient: true)
+        }
+        last = Task { _ = await work.result }
+        try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+    }
+
+    /// Tells Muse, along with any answer, how its longer tasks are going.
+    private func addingNews(_ reply: [String: Any]) -> [String: Any] {
+        guard var payload = reply["payload"] as? [String: Any] else { return reply }
+        let news = jobs.news()
+        guard !news.isEmpty else { return reply }
+        payload["tasks"] = news
+        return reply.merging(["payload": payload]) { $1 }
     }
 
     /// Stops the current command and every one still waiting.
-    func cancel() { running.values.forEach { $0.cancel() } }
+    func cancel() {
+        try? jobs.cancel(.all)
+        running.values.forEach { $0.cancel() }
+    }
 
     /// Muse cannot see the results of commands from a lost connection and may send them again.
     func dropWaiting() { running.filter { $0.key != current }.values.forEach { $0.cancel() } }
@@ -169,6 +239,9 @@ extension MacDevice {
     // MARK: - Commands
 
     private func run(_ request: MacRequest) async throws -> [String: Any] {
+        // A look during a longer task must not send its next step to another app.
+        let kept = seen
+        defer { if !jobs.open.isEmpty { seen = kept } }
         switch request {
         case .health:
             let blocker = device.blocker
@@ -205,7 +278,7 @@ extension MacDevice {
     /// Does one thing on the Mac, with every check it needs.
     private func act(_ request: MacRequest, patient: Bool) async throws {
         switch request {
-        case .health, .screen, .run: break
+        case .health, .screen, .run, .job, .jobs: break
         case .wait(let seconds): try await Task.sleep(for: .seconds(seconds))
         case .expect(let text): try await expect(text)
         case let .open(name, url, newTab): try await open(name, url: url, newTab: newTab)
@@ -353,7 +426,7 @@ extension MacDevice {
             let focus = device.focus(), button = device.defaultButton()
             try MacGuard.check(typing: text + (enter ? "\n" : ""), focus: focus, defaultButton: button, front: view.front,
                                menuOpen: device.isMenuOpen(view.front), confirmed: confirmed)
-            noteInput(view)
+            noteInput(view, typing: !enter)
             if clear {
                 // Outside a text field this would select and delete everything in the window.
                 guard MacGuard.isField(focus, view.front) else { throw MuseFailure("No text field is active, so nothing was cleared. Click the field first.") }
@@ -444,6 +517,7 @@ extension MacDevice {
         guard app.bundle != Self.ownBundle else { throw MuseFailure("Skydive cannot be used through Skydive.") }
         guard app.isBrowser || (url == nil && !newTab) else { throw MuseFailure("\(app.name) is not a web browser.") }
         before = nil
+        typedLast = false
         try await device.open(app, url: url)
         let deadline = Date().addingTimeInterval(timing.launchLimit)
         while device.front()?.bundle.lowercased() != app.bundle.lowercased() {
@@ -531,17 +605,22 @@ extension MacDevice {
     private func read(_ view: View? = nil) async throws -> (View, [MuseText], [MacElement]) {
         let view = if let view { view } else { try await look() }
         let reader = reader, frame = view.frame
-        let texts = try await limited { try await reader.texts(in: frame) }
+        // Both take a while, so the picture is read while macOS lists the controls.
+        let reading = Task.detached(priority: .userInitiated) { try await reader.texts(in: frame) }
         var controls = device.controls(view.front)
         // The page may have changed meanwhile. What it says now has not been checked.
         if device.front() != view.front { controls = [] }
+        let texts = try await limited { try await reading.value }
         guard !MacGuard.isPrivate(texts + controls.map { MuseText(text: $0.label, box: .zero) }, view.front) else {
             throw Private(reason: MuseFailure("This screen asks for or shows a password, card or key. The user has to do this part."))
         }
         return (view, Self.merge(texts, menus: device.menus(view.front)), controls)
     }
 
-    private func noteInput(_ view: View) { before = MuseScreen.fingerprint(view.frame.image) }
+    private func noteInput(_ view: View, typing: Bool = false) {
+        before = MuseScreen.fingerprint(view.frame.image)
+        typedLast = typing
+    }
 
     /// A blinking cursor covers only a few of these cells.
     private static func similar(_ first: [UInt8], _ second: [UInt8]) -> Bool {
@@ -556,7 +635,8 @@ extension MacDevice {
     /// Waits until the screen has reacted and two pictures in a row match.
     @discardableResult private func settle(since action: Date) async throws -> (view: View, settled: Bool) {
         let deadline = action.addingTimeInterval(timing.settleDelay + timing.settleLimit)
-        let quiet = action.addingTimeInterval(timing.settleDelay)
+        // Typed text appears at once and changes too little to notice.
+        let quiet = action.addingTimeInterval(typedLast ? timing.settleDelay / 4 : timing.settleDelay)
         var reacted = false
         var previous: [UInt8]?
         while true {

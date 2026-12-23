@@ -23,11 +23,12 @@ import Foundation
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         player?.stop(); player = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        // After the call has let go of the microphone.
+        MuseSoundQueue.shared.async { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
     }
 
-    /// Restarts silence that another app stopped.
-    func check() { if let player, !player.isPlaying { try? play() } }
+    /// Restarts silence that another app stopped. During a call the call itself keeps the app running.
+    func check() { if !MuseAudioSession.isTalking, let player, !player.isPlaying { try? play() } }
 
     private func play() throws {
         try MuseAudioSession.activate()

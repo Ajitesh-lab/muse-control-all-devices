@@ -23,6 +23,9 @@ import Observation
     private(set) var canRead = false
     private(set) var ending = ""
     private(set) var history = [Entry]()
+    private let busy = MuseBusy()
+    var isWorking: Bool { busy.isOn }
+    @ObservationIgnored private var answered = 0
     /// Moves the panel off a point on the screen. True when it had to.
     @ObservationIgnored var stepAside: ((CGPoint) -> Bool)?
     @ObservationIgnored private var finished: Date?
@@ -40,11 +43,11 @@ import Observation
     @ObservationIgnored private var wantsTalk = false
     @ObservationIgnored private var startsWhenReady = false
     @ObservationIgnored private var letGo: Task<Void, Never>?
-    private static let consent = "muse.consent.v1"
+    static let consent = "muse.consent.v1"
     /// Without a call, Muse may go on this long after the last movement, because the user may be asking from their phone.
     private static let letGoAfter = 10.0
 
-    /// The microphone button and its shortcut. Only ever called when the user presses one of them.
+    /// A click on the wave, and its shortcut. Only ever called when the user presses one of them.
     func toggleTalk() {
         if talk.isOn { talk.stop() } else { ask(talking: true) }
     }
@@ -76,7 +79,7 @@ import Observation
     }
 
     private func takeOver() {
-        guard active, isYours || history.first?.result == .running else { return }
+        guard active, isYours || history.contains(where: { $0.result == .running }) || pilot?.jobs.open.isEmpty == false else { return }
         isYours = true
         mac?.isYours = true
         letGo?.cancel()
@@ -130,6 +133,8 @@ import Observation
         ending = ""
         history = []
         finished = nil
+        busy.reset()
+        pilot.jobs.onChange = { [weak self] in self?.follow($0, areOpen: !pilot.jobs.open.isEmpty) }
         awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled], reason: "Muse can use this Mac")
         link.onCommand = { [weak self] command, params in
             guard let self, self.active else { return ["ok": false, "error": "The session has ended."] }
@@ -165,6 +170,7 @@ import Observation
         carryOn()
         talk.stop()
         pilot?.cancel(); pilot = nil
+        busy.reset()
         mac?.finish(); mac = nil
         ending = reason
         monitor?.cancel(); monitor = nil
@@ -181,7 +187,10 @@ import Observation
         guard let title = Self.title(command) else { return await pilot.perform(command, params) }
         let gap = finished.map { -$0.timeIntervalSinceNow }
         let entry = Entry(title: title, thinking: gap.flatMap { $0 < 90 ? $0 : nil })
-        defer { finished = Date(); talk.noteActivity() }
+        // What the user said before the first action was the request itself.
+        let heard = talk.timesHeard, wasBusy = busy.isOn
+        busy.begin()
+        defer { finished = Date(); talk.noteActivity(); busy.end() }
         talk.noteActivity()
         history = Array(([entry] + history).prefix(30))
         let reply = await pilot.perform(command, params)
@@ -193,7 +202,18 @@ import Observation
         }
         guard talk.isOn, var payload = reply["payload"] as? [String: Any] else { return reply }
         payload["how_to_answer"] = MacCatalog.callReminder
+        if wasBusy ? talk.timesHeard > answered : talk.timesHeard > heard { payload["user_spoke"] = MacCatalog.spokeReminder }
+        answered = talk.timesHeard
         return reply.merging(["payload": payload]) { $1 }
+    }
+
+    /// Longer tasks go on without Muse asking for anything.
+    private func follow(_ job: MuseJobs<MacRequest>.Job, areOpen: Bool) {
+        guard active else { return }
+        talk.noteActivity()
+        busy.jobs(areOpen)
+        guard job.state == .done || job.state == .stopped else { return }
+        history = Array(([Entry(title: "Finished a longer task", result: job.state == .done ? .done : .refused, reason: job.reason)] + history).prefix(30))
     }
 
     /// What the user sees. Never include typed text or anything read from the screen.

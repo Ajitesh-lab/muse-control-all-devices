@@ -5,10 +5,13 @@ enum MuseCatalog {
     static let displayName = "Skydive iPhone"
 
     /// Without this, Muse looks only at its own permissions and says it has no access.
-    static let whenToUse = "Use this iPhone whenever the user asks for something you have no built-in access to but their phone can do, such as texting or messaging someone, reading or writing notes, reminders, checking an app or changing a setting. The user does not have to mention the iPhone or Skydive. Act at once, without saying what you are about to do. On a call, stay silent while you work, then say \"Done\" or give the answer in one short sentence, with no follow-up question."
+    static let whenToUse = "Use this iPhone whenever the user asks for something you have no built-in access to but their phone can do, such as texting or messaging someone, reading or writing notes, reminders, checking an app or changing a setting. The user does not have to mention the iPhone or Skydive. Act at once, without saying what you are about to do. On a call, stay silent while you work, then say \"Done\" or give the answer in one short sentence, with no follow-up question. If the user says something else meanwhile, such as a question or a guess, answer it briefly and carry on with the task until it is finished. Only stop if they say so."
 
     /// Sent along with every result during a call, because that is when Muse decides what to say.
     static let callReminder = "On a call: if there is more to do, do it now without speaking. If finished, say at most one short sentence. Ask only if you are stuck, or need a yes before sending, buying or deleting something. Never redo something that already worked. If an app is gone, the user closed it on purpose."
+
+    /// Sent along when the user said something while Muse was in the middle of a task.
+    static let spokeReminder = "The user spoke while you were working. That did not cancel the task. Answer in one short sentence, then carry on with every step that is left, at once. Stop only if they asked you to stop or to do something else instead."
 
     private static func field(_ type: String, _ description: String) -> [String: Any] {
         ["type": type, "description": description]
@@ -39,7 +42,11 @@ enum MuseCatalog {
                                                 "confirmed": field("boolean", "True sends it. Use it if the user asked to send this message or said yes. Without it, the message is only prepared."),
                                                 "again": again], seconds: 60),
             "phone.run": command("\(whenToUse) The fastest way to do anything with more than one step: send the whole list at once instead of one command at a time. Steps run in order and stop at the first problem. Each step is an object with command (open, tap, type, key, swipe, back, home, wait or expect) and the same fields as that command. Example: [{\"command\":\"open\",\"name\":\"Notes\"},{\"command\":\"tap\",\"label\":\"Shopping\"},{\"command\":\"type\",\"text\":\"milk\"}]." + result,
-                                 required: ["steps": field("string", "JSON list of 1 to \(MuseRequest.maximumSteps) steps.")], optional: ["again": again], seconds: 90),
+                                 required: ["steps": field("string", "JSON list of 1 to \(MuseRequest.maximumSteps) steps.")],
+                                 optional: ["background": field("boolean", "Use true for anything long, such as drawing, and to do several tasks. The iPhone then works through up to \(MuseRequest.maximumJobSteps) steps by itself while you talk with the user, and you get a task number at once. Several tasks run one after another."), "again": again], seconds: 90),
+            "phone.jobs": command("How the tasks started with background=true are going. You can also wait for them, or stop them if the user asks.",
+                                  optional: ["wait": field("number", "Wait up to this many seconds, 40 at most, until all are finished (default 0)."),
+                                             "cancel": field("string", "The task's number, or all.")], seconds: 60),
             "phone.expect": command("Check that a text is on the screen, waiting a few seconds for it. As a step in phone.run, it stops the rest if the text is missing." + result,
                                     required: ["text": field("string", "Text to look for.")],
                                     optional: ["top": field("boolean", "Look only at the top, where a chat shows who it is with (default false).")], seconds: 20),
@@ -93,6 +100,7 @@ enum MuseCatalog {
     5. `private_screen=true` means the screen asks for a passcode, password or card. The user has to do that part.
     6. If an action fails or its effect is unclear, look at the screen before repeating it. Never send a message twice. Something that worked is finished: if the app is gone later, the user closed it on purpose, so do not open it again.
     7. During a call, a floating Muse window may cover the app. If it is in the way, find its middle with `phone.screen`, then drag it to the right edge with `phone.swipe` (`to_x` 595, same y). It tucks away and the call goes on. Never press its end or close button.
+    8. For long work or several tasks, use `phone.run` with background=true, one per task, each starting with `open`. It goes on while you talk. `phone.jobs` shows progress or stops it.
 
     ## Rules
     - Before anything is sent, bought, posted, deleted, called or changed in settings, check the recipient and the exact content on screen. Go ahead only if the user asked for exactly that. Otherwise describe it and ask first. This includes send buttons that are only an icon: the phone recognizes many of them, but not all.

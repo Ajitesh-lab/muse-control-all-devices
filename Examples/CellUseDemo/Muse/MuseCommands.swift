@@ -62,12 +62,16 @@ enum MuseRequest: Equatable, Sendable {
     case wait(Double)
     case expect(String, top: Bool)
     case run([MuseRequest])
+    /// Steps the device works through by itself while Muse talks.
+    case job([MuseRequest])
+    case jobs(cancel: MuseJobPick?, wait: Double)
     /// `number` is the label of one of the contact's numbers.
     case message(to: String, number: String?, text: String, confirmed: Bool)
 
     static let maximumTextLength = 500
     static let maximumMessageBytes = 2000
     static let maximumSteps = 12
+    static let maximumJobSteps = 60
 
     /// Muse's parameters are untrusted. Reject anything incomplete before touching the phone.
     static func parse(_ command: String, _ params: [String: Any]) throws -> MuseRequest {
@@ -105,21 +109,27 @@ enum MuseRequest: Equatable, Sendable {
                 throw MuseFailure("Give the contact's name in to.")
             }
             return .message(to: name, number: params["number"] as? String, text: try messageText(params["text"]), confirmed: confirmed)
-        case "phone.run": return .run(try steps(params["steps"]))
+        case "phone.run":
+            let isJob = flag(params["background"]) ?? false
+            let steps = try steps(params["steps"], limit: isJob ? maximumJobSteps : maximumSteps)
+            return isJob ? .job(steps) : .run(steps)
+        case "phone.jobs": return .jobs(cancel: try MuseRequest.pick(params["cancel"]), wait: min(40, max(0, number(params["wait"]) ?? 0)))
         default: throw MuseFailure("Unknown command \(command.prefix(40)).")
         }
     }
 
     /// Every step is checked before the first one runs.
-    private static func steps(_ value: Any?) throws -> [MuseRequest] {
+    private static func steps(_ value: Any?, limit: Int) throws -> [MuseRequest] {
         let list = (value as? String).map { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } ?? value
         guard let steps = list as? [[String: Any]], !steps.isEmpty else {
             throw MuseFailure("Give steps as a JSON list, such as [{\"command\":\"open\",\"name\":\"Notes\"}].")
         }
-        guard steps.count <= maximumSteps else { throw MuseFailure("Send at most \(maximumSteps) steps at a time.") }
+        guard steps.count <= limit else {
+            throw MuseFailure("Send at most \(limit) steps at a time." + (limit < maximumJobSteps ? " With background=true, up to \(maximumJobSteps)." : ""))
+        }
         return try steps.enumerated().map { index, step in
             let name = (step["command"] as? String ?? "").replacingOccurrences(of: "phone.", with: "")
-            guard !["run", "screen", "message"].contains(name) else {
+            guard !["run", "jobs", "screen", "message"].contains(name) else {
                 throw MuseFailure("Step \(index + 1): \(name) cannot be a step. Nothing was done.")
             }
             do { return try parse("phone." + name, step) }
@@ -139,6 +149,17 @@ enum MuseRequest: Equatable, Sendable {
             throw MuseFailure("Give a direction, or all of from_x, from_y, to_x and to_y.")
         }
         return .drag(from: CGPoint(x: x, y: y), to: CGPoint(x: endX, y: endY))
+    }
+
+    static func pick(_ value: Any?) throws -> MuseJobPick? {
+        guard let value, !(value is NSNull) else { return nil }
+        if let text = (value as? String)?.trimmingCharacters(in: .whitespaces).lowercased() {
+            if text.isEmpty { return nil }
+            if text == "all" { return .all }
+            if let id = Int(text) { return .one(id) }
+        }
+        guard let id = number(value), (0..<1_000_000).contains(id) else { throw MuseFailure("Give the task's number in cancel, or all.") }
+        return .one(Int(id))
     }
 
     static func target(_ params: [String: Any]) throws -> MuseTarget? {

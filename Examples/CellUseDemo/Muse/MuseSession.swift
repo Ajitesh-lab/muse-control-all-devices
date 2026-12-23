@@ -123,6 +123,9 @@ import UserNotifications
     private(set) var active = false
     private(set) var ending = ""
     private(set) var history = [Entry]()
+    private let busy = MuseBusy()
+    var isWorking: Bool { busy.isOn }
+    @ObservationIgnored private var answered = 0
     @ObservationIgnored private var finished: Date?
     @ObservationIgnored private var phone: MusePhone?
     @ObservationIgnored private var monitor: Task<Void, Never>?
@@ -140,6 +143,8 @@ import UserNotifications
         ending = ""
         history = []
         finished = nil
+        busy.reset()
+        phone.jobs.onChange = { [weak self] in self?.follow($0.state, areOpen: !phone.jobs.open.isEmpty) }
         // Nobody else reads this signal. Setting it keeps pictures of the screen out of the test recorder.
         model.liveFrameSignal = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1)).continuation
         activity.start()
@@ -155,7 +160,7 @@ import UserNotifications
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self, self.active else { return }
                 guard device.connected else {
-                    self.stop(model, reason: "Phone control disconnected. Tap Start to reconnect."); return
+                    self.stop(model, reason: "Phone control disconnected. Tap the microphone to reconnect."); return
                 }
                 if self.link.state == .relink {
                     self.stop(model, reason: "Muse no longer recognizes this iPhone. Link it again."); return
@@ -182,6 +187,7 @@ import UserNotifications
         ending = reason
         monitor?.cancel(); monitor = nil
         phone?.cancel(); phone = nil
+        busy.reset()
         link.onCommand = nil
         link.onConnectionLost = nil
         link.disconnect()
@@ -197,7 +203,10 @@ import UserNotifications
         guard let title = Self.title(command) else { return await phone.perform(command, params) }
         let gap = finished.map { -$0.timeIntervalSinceNow }
         let entry = Entry(title: title, thinking: gap.flatMap { $0 < 90 ? $0 : nil })
-        defer { finished = Date(); talk.noteActivity() }
+        // What the user said before the first action was the request itself.
+        let heard = talk.timesHeard, wasBusy = busy.isOn
+        busy.begin()
+        defer { finished = Date(); talk.noteActivity(); busy.end() }
         talk.noteActivity()
         history = Array(([entry] + history).prefix(30))
         showActivity()
@@ -207,9 +216,23 @@ import UserNotifications
             history[index].result = reply["ok"] as? Bool == true && !stopped ? .done : .refused
             history[index].seconds = -entry.date.timeIntervalSinceNow
         }
+        showActivity()
         guard talk.isOn, var payload = reply["payload"] as? [String: Any] else { return reply }
         payload["how_to_answer"] = MuseCatalog.callReminder
+        if wasBusy ? talk.timesHeard > answered : talk.timesHeard > heard { payload["user_spoke"] = MuseCatalog.spokeReminder }
+        answered = talk.timesHeard
         return reply.merging(["payload": payload]) { $1 }
+    }
+
+    /// Longer tasks go on without Muse asking for anything.
+    private func follow(_ state: MuseJobs<MuseRequest>.State, areOpen: Bool) {
+        guard active else { return }
+        talk.noteActivity()
+        busy.jobs(areOpen)
+        if state == .done || state == .stopped {
+            history = Array(([Entry(title: "Finished a longer task", result: state == .done ? .done : .refused)] + history).prefix(30))
+        }
+        showActivity()
     }
 
     private func showActivity() {
@@ -220,10 +243,7 @@ import UserNotifications
         case .thinking: .thinking
         case .speaking: .speaking
         }
-        activity.show(voice)
-        if history.first?.result == .running, let note = SessionNote(.progress, history.first?.title) {
-            activity.show(.feedback(note))
-        } else { activity.show(link.state == .ready ? .sharing : .ready) }
+        activity.show(.init(isLinked: link.state == .ready, isWorking: isWorking, voice: voice))
     }
 
     /// What the user sees. Never include typed text or anything read from the screen.

@@ -5,7 +5,7 @@ import Foundation
 
 /// One live voice call with the user's own Muse, on its own encrypted connection.
 @MainActor final class MuseCall {
-    enum End: Equatable { case hungUp, goodbye, lost, refused }
+    enum End: Equatable { case hungUp, goodbye, lost, refused, wrongChat }
 
     private static let readyLimit = 25.0, goodbyeLimit = 3.0
     /// Muse normally notices the user within a second.
@@ -13,7 +13,8 @@ import Foundation
     private let lease: MuseLease
     private let onAction: @MainActor (MuseCallRules.Action) -> Void
     private let started = Date()
-    private var rules = MuseCallRules(callID: UUID().uuidString.lowercased())
+    private let chat: String
+    private var rules: MuseCallRules
     private var lines = MuseLines()
     private var socket: URLSessionWebSocketTask?
     private var transport: MuseNoiseTransport?
@@ -25,8 +26,11 @@ import Foundation
 
     var isReady: Bool { rules.isReady && end == nil }
 
-    init(lease: MuseLease, onAction: @escaping @MainActor (MuseCallRules.Action) -> Void) {
+    /// `chat` is the side chat the call happens in.
+    init(lease: MuseLease, chat: String, onAction: @escaping @MainActor (MuseCallRules.Action) -> Void) {
         self.lease = lease
+        self.chat = chat
+        rules = MuseCallRules(callID: UUID().uuidString.lowercased(), chat: chat)
         self.onAction = onAction
     }
 
@@ -47,7 +51,7 @@ import Foundation
                                                           headers: [MuseHeader(key: "Content-Type", value: "application/x-ndjson; charset=utf-8")])
             stream = opened.streamId
             transmit(opened.frames)
-            write(["type": "hatch.voice.call.start", "call_id": rules.callID, "device_id": lease.record.node_id,
+            write(["type": "hatch.voice.call.start", "call_id": rules.callID, "device_id": lease.record.node_id, "thread_id": chat,
                    "call_media_type": "audio", "proactive_greeting_enabled": false])
             write(["type": "hatch.voice.capability.offer", "end_call_stop": 1])
             while true {
@@ -78,6 +82,7 @@ import Foundation
                 if case .hold(let held) = action { isHeld = held }
                 onAction(action)
                 if action == .goodbye { finish(.goodbye); return true }
+                if action == .wrongChat { finish(.wrongChat); return true }
             }
         }
         if ended { throw MuseCallError.dead }
@@ -91,11 +96,11 @@ import Foundation
     }
 
     /// The user is talking over Muse. Calls `falseAlarm` if Muse then hears nobody.
+    /// Meta's SDK also sends `response.cancel` here. That cancels the work behind the answer too, so a guess, a question
+    /// or a cough would end the task Muse was busy with. Muse hears the user itself and stops if they ask it to.
     func interrupt(falseAlarm: @escaping @MainActor () -> Void) {
         guard isReady else { return }
-        let (actions, reply) = rules.bargeIn()
-        actions.forEach(onAction)
-        if let reply { write(["type": "response.cancel", "response_id": reply]) }
+        rules.bargeIn().forEach(onAction)
         Task {
             try? await Task.sleep(for: .seconds(Self.noticeLimit))
             if end == nil, rules.reopen() { falseAlarm() }
@@ -111,7 +116,7 @@ import Foundation
         guard let socket, let transport, stream != 0 else { self.socket?.cancel(); return }
         let format = ISO8601DateFormatter()
         format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let body: [String: Any] = ["call_id": rules.callID, "call_started_at": format.string(from: started), "call_ended_at": format.string(from: max(Date(), started + 0.001))]
+        let body: [String: Any] = ["call_id": rules.callID, "thread_id": chat, "call_started_at": format.string(from: started), "call_ended_at": format.string(from: max(Date(), started + 0.001))]
         if let data = try? JSONSerialization.data(withJSONObject: body),
            let request = try? transport.encryptHttpRequest(method: "POST", path: "/voice/end-call", body: data, headers: [MuseHeader(key: "Content-Type", value: "application/json")]) {
             farewell = request.streamId

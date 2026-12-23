@@ -8,6 +8,7 @@ let ownBundle = Bundle.main.bundleIdentifier ?? "com.skydive.mac"
     var bundle = "com.apple.Notes", name = "Notes", titles = ["Shopping"], address: String?, secure = false, isBrowser = false
     var pid: Int32 = 10, window: UInt32 = 7
     var blocker: String?
+    var isPaused = false
     var field: MacFocus? = MacFocus(role: "AXTextArea", subrole: "", label: "Note", inWeb: false)
     var dialog: String?
     var hit: MacElement?
@@ -109,6 +110,63 @@ let ownBundle = Bundle.main.bundleIdentifier ?? "com.skydive.mac"
         expect((try? JSONSerialization.data(withJSONObject: reply)).map { $0.count < 250_000 } == true, "reply fits a message")
         device.bundle = ownBundle
         expect(payload(await pilot.perform("mac.screen", ["include_image": false]))["in_skydive"] as? Bool == true, "says when Skydive is in front")
+    }
+    do { // Longer tasks go on while Muse talks
+        let (device, pilot) = fresh()
+        device.labels = [("General", 0.2, 0.3)]
+        let steps: [[String: Any]] = [["command": "open", "name": "Notes"], ["command": "wait", "seconds": 0.3], ["command": "type", "text": "one"], ["command": "wait", "seconds": 0.3], ["command": "type", "text": "two"]]
+        let began = Date()
+        let start = await pilot.perform("mac.run", ["steps": steps, "background": true])
+        expect(ok(start) && Date().timeIntervalSince(began) < 0.2, "a longer task starts and Muse is free at once: \(start)")
+        expect((start["payload"] as? [String: Any])?["job"] as? Int == 1, "it has a number")
+        let again = await pilot.perform("mac.run", ["steps": steps, "background": true])
+        expect((again["payload"] as? [String: Any])?["already_running"] as? Bool == true, "asking twice does not do it twice")
+        let look = await pilot.perform("mac.screen", ["include_image": false])
+        expect(ok(look) && !device.typed.contains("two"), "Muse can look at the screen in the middle of it")
+        expect(((look["payload"] as? [String: Any])?["tasks"] as? [[String: Any]])?.first?["state"] as? String == "running", "and hears how it is going")
+        expect(error(await pilot.perform("mac.type", ["text": "oops"])).hasPrefix("busy"), "another action does not get in between")
+        expect(error(await pilot.perform("mac.run", ["steps": [["command": "type", "text": "x"]], "background": true])).contains("open step"), "a second task has to open its own app")
+        let second: [[String: Any]] = [["command": "open", "name": "Notes"], ["command": "type", "text": "three"]]
+        expect(ok(await pilot.perform("mac.run", ["steps": second, "background": true])), "a second task waits its turn")
+        // The connection dropping, as when an answer is broken off, does not touch either of them.
+        pilot.dropWaiting()
+        let end = await pilot.perform("mac.jobs", ["wait": 20])
+        expectEqual(device.typed, "onetwothree", "both tasks finish, in order")
+        expect((((end["payload"] as? [String: Any])?["tasks"] as? [[String: Any]]) ?? []).map { $0["state"] as? String } == ["done", "done"], "Muse is told: \(end)")
+        let quiet = await pilot.perform("mac.jobs", [:])
+        expect((quiet["payload"] as? [String: Any])?["tasks"] == nil, "but only once")
+    }
+    do { // Stopping them
+        let (device, pilot) = fresh()
+        device.labels = [("General", 0.2, 0.3)]
+        let steps: [[String: Any]] = [["command": "open", "name": "Notes"], ["command": "wait", "seconds": 5], ["command": "type", "text": "no"]]
+        _ = await pilot.perform("mac.run", ["steps": steps, "background": true])
+        try? await Task.sleep(for: .seconds(0.2))
+        expect(ok(await pilot.perform("mac.jobs", ["cancel": "all"])), "the user can stop a task")
+        expect(ok(await pilot.perform("mac.type", ["text": "free"])), "and the hands are free again")
+        _ = await pilot.perform("mac.run", ["steps": steps + [["command": "wait", "seconds": 1]], "background": true, "again": true])
+        pilot.cancel()
+        expect(pilot.jobs.open.isEmpty, "ending the session stops everything")
+        try? await Task.sleep(for: .seconds(0.3))
+        expectEqual(device.typed, "free", "a stopped task types nothing")
+        let bad: [[String: Any]] = [["command": "open", "name": "Notes"], ["command": "click", "label": "Missing"], ["command": "type", "text": "no"]]
+        _ = await pilot.perform("mac.run", ["steps": bad, "background": true])
+        let end = await pilot.perform("mac.jobs", ["wait": 20]), last = ((end["payload"] as? [String: Any])?["tasks"] as? [[String: Any]])?.last
+        expect(last?["state"] as? String == "stopped" && last?["stopped_at"] as? Int == 2, "a task that gets stuck says where: \(end)")
+    }
+    do { // The user takes the mouse during a longer task
+        let (device, pilot) = fresh()
+        device.labels = [("General", 0.2, 0.3)]
+        let steps: [[String: Any]] = [["command": "open", "name": "Notes"], ["command": "type", "text": "a"], ["command": "wait", "seconds": 0.2], ["command": "type", "text": "b"]]
+        _ = await pilot.perform("mac.run", ["steps": steps, "background": true])
+        for _ in 0..<300 where device.typed.isEmpty { try? await Task.sleep(for: .seconds(0.01)) }
+        device.isPaused = true; device.blocker = "The user has the mouse."
+        try? await Task.sleep(for: .seconds(0.8))
+        expectEqual(device.typed, "a", "the task waits while the user has the mouse")
+        expectEqual(pilot.jobs.open.count, 1, "without giving up")
+        device.isPaused = false; device.blocker = nil
+        _ = await pilot.perform("mac.jobs", ["wait": 20])
+        expectEqual(device.typed, "ab", "and goes on where it was")
     }
     do { // Clicking
         let (device, pilot) = fresh()
