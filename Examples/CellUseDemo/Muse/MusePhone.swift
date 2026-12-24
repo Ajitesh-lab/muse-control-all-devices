@@ -79,7 +79,7 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
         catch { return Self.failure(error) }
         let again = params["again"] as? Bool == true
         if let reason = siriFirst.reason(against: request) { return Self.failure(MuseFailure(reason)) }
-        do { if let answer = try await answerJob(request, again: again) { return addingNews(["ok": true, "payload": answer]) } }
+        do { if let answer = try await answerJob(request, again: again) { return jobs.addingNews(to: ["ok": true, "payload": answer]) } }
         catch { return Self.failure(error) }
         let previous = last
         let limit = MuseCatalog.timeout(command) / 3
@@ -101,7 +101,7 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
         last = Task { _ = await work.value }
         let reply = await work.value
         running[id] = nil
-        return addingNews(reply.body)
+        return jobs.addingNews(to: reply.body)
     }
 
     // MARK: - Longer tasks
@@ -140,15 +140,6 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
         }
         last = Task { _ = await work.result }
         try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
-    }
-
-    /// Tells Muse, along with any answer, how its longer tasks are going.
-    private func addingNews(_ reply: [String: Any]) -> [String: Any] {
-        guard var payload = reply["payload"] as? [String: Any] else { return reply }
-        let news = jobs.news()
-        guard !news.isEmpty else { return reply }
-        payload["tasks"] = news
-        return reply.merging(["payload": payload]) { $1 }
     }
 
     /// Stops the current command and every one still waiting.
@@ -270,7 +261,7 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
         let wanted = MuseGuard.words(text).joined(separator: " ")
         let deadline = Date().addingTimeInterval(timing.patience)
         while true {
-            let texts = try await reader.texts(in: try await freshFrame())
+            let texts = try await read().texts
             if texts.contains(where: {
                 (!top || $0.center.y < Self.topArea) && MuseGuard.words($0.text).joined(separator: " ").contains(wanted)
             }) { return }
@@ -291,10 +282,10 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
     }
 
     private func tap(_ target: MuseTarget, confirmed: Bool, patient: Bool) async throws {
-        if patient, case let .label(label, index) = target { try await waitFor(label, index: index) }
+        var found: (frame: MuseFrame, texts: [MuseText])?
+        if patient, case let .label(label, index) = target { found = try await waitFor(label, index: index) }
         try requireInput()
-        let frame = try await freshFrame()
-        let texts = try await reader.texts(in: frame)
+        let (frame, texts) = if let found { found } else { try await read() }
         try refuseSecrets(texts)
         let point: CGPoint
         switch target {
@@ -312,13 +303,17 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
     }
 
     /// The screen of the step before may still be loading. The tap itself reports a label that never shows.
-    private func waitFor(_ label: String, index: Int?) async throws {
+    /// Returns what it read if the label was there at once. One that only just appeared may still be moving, so that screen has to be read again.
+    private func waitFor(_ label: String, index: Int?) async throws -> (frame: MuseFrame, texts: [MuseText])? {
         let deadline = Date().addingTimeInterval(timing.patience)
+        var isFirst = true
         while Date() < deadline {
-            let texts = try await reader.texts(in: try await freshFrame())
-            if (try? MuseLabel.find(label, index: index, in: texts)) != nil { return }
+            let screen = try await read()
+            if (try? MuseLabel.find(label, index: index, in: screen.texts)) != nil { return isFirst ? screen : nil }
+            isFirst = false
             try await Task.sleep(for: .seconds(timing.poll * 4))
         }
+        return nil
     }
 
     private func type(_ text: String, into target: MuseTarget?, clear: Bool, enter: Bool, confirmed: Bool, patient: Bool) async throws {
@@ -382,7 +377,7 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
         let deadline = Date().addingTimeInterval(timing.patience)
         while !Self.shows(request, in: texts), Date() < deadline {
             try await Task.sleep(for: .seconds(timing.poll * 4))
-            texts = try await reader.texts(in: try await freshFrame())
+            texts = try await read().texts
         }
         try refuseSecrets(texts)
         guard Self.shows(request, in: texts) else { throw MuseFailure("Siri's text field did not open, so nothing was asked. Use the app instead.") }
@@ -474,7 +469,7 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
 
     private func inputTexts() async throws -> [MuseText] {
         try requireInput()
-        let texts = try await reader.texts(in: try await freshFrame())
+        let texts = try await read().texts
         try refuseSecrets(texts)
         return texts
     }
@@ -540,6 +535,11 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
         }
     }
 
+    private func read() async throws -> (frame: MuseFrame, texts: [MuseText]) {
+        let frame = try await freshFrame()
+        return (frame, try await reader.texts(in: frame))
+    }
+
     /// Waits until the screen has reacted and two pictures in a row match.
     private func settle(since action: Date) async throws -> (frame: MuseFrame, settled: Bool) {
         let deadline = action.addingTimeInterval(timing.settleDelay + timing.settleLimit)
@@ -595,10 +595,4 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
         }
         return payload
     }
-}
-
-/// JSON built by one task and handed to the next, never shared.
-struct MuseReply: @unchecked Sendable {
-    let body: [String: Any]
-    init(_ body: [String: Any]) { self.body = body }
 }

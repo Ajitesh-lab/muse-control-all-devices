@@ -1,12 +1,6 @@
 import CoreGraphics
 import Foundation
 
-/// JSON built by one task and handed to the next, never shared. The iPhone app has the same type in MusePhone.swift.
-struct MuseReply: @unchecked Sendable {
-    let body: [String: Any]
-    init(_ body: [String: Any]) { self.body = body }
-}
-
 struct MacApp: Equatable, Sendable {
     let bundle: String
     let name: String
@@ -100,6 +94,8 @@ extension MacDevice {
         }
     }
 
+    private typealias Reading = (view: View, texts: [MuseText], controls: [MacElement])
+
     /// The screen may not be read or used.
     private struct Private: Error { let reason: MuseFailure }
 
@@ -136,7 +132,7 @@ extension MacDevice {
         let request: MacRequest
         do { request = try MacRequest.parse(command, params) }
         catch { return Self.failure(error) }
-        do { if let answer = try await answerJob(request) { return addingNews(["ok": true, "payload": answer]) } }
+        do { if let answer = try await answerJob(request) { return jobs.addingNews(to: ["ok": true, "payload": answer]) } }
         catch { return Self.failure(error) }
         let previous = last
         let limit = MacCatalog.timeout(command) / 3
@@ -158,7 +154,7 @@ extension MacDevice {
         last = Task { _ = await work.value }
         let reply = await work.value
         running[id] = nil
-        return addingNews(reply.body)
+        return jobs.addingNews(to: reply.body)
     }
 
     // MARK: - Longer tasks
@@ -201,20 +197,12 @@ extension MacDevice {
         let work = Task { @MainActor in
             await previous?.value
             try Task.checkCancellation()
-            if isFirst { try await self.leaveBlockedApp(for: request) } else { try await self.settle(since: Date()) }
-            try await self.act(request, patient: true)
+            var settled: View?
+            if isFirst { try await self.leaveBlockedApp(for: request) } else { settled = try await self.settledView() }
+            try await self.act(request, patient: true, on: settled)
         }
         last = Task { _ = await work.result }
         try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
-    }
-
-    /// Tells Muse, along with any answer, how its longer tasks are going.
-    private func addingNews(_ reply: [String: Any]) -> [String: Any] {
-        guard var payload = reply["payload"] as? [String: Any] else { return reply }
-        let news = jobs.news()
-        guard !news.isEmpty else { return reply }
-        payload["tasks"] = news
-        return reply.merging(["payload": payload]) { $1 }
     }
 
     /// Stops the current command and every one still waiting.
@@ -275,18 +263,18 @@ extension MacDevice {
         while device.front()?.pid == front.pid, Date() < deadline { try await Task.sleep(for: .seconds(timing.poll)) }
     }
 
-    /// Does one thing on the Mac, with every check it needs.
-    private func act(_ request: MacRequest, patient: Bool) async throws {
+    /// Does one thing on the Mac, with every check it needs. `view` is a look at the screen from just now, if there is one.
+    private func act(_ request: MacRequest, patient: Bool, on view: View? = nil) async throws {
         switch request {
         case .health, .screen, .run, .job, .jobs: break
         case .wait(let seconds): try await Task.sleep(for: .seconds(seconds))
         case .expect(let text): try await expect(text)
         case let .open(name, url, newTab): try await open(name, url: url, newTab: newTab)
-        case let .click(target, button, confirmed): try await click(target, button, confirmed: confirmed, patient: patient)
-        case let .key(combo, times, confirmed): try await press(combo, times: times, confirmed: confirmed)
-        case let .scroll(direction, point, pages): try await scroll(direction, at: point, pages: pages)
+        case let .click(target, button, confirmed): try await click(target, button, confirmed: confirmed, patient: patient, on: view)
+        case let .key(combo, times, confirmed): try await press(combo, times: times, confirmed: confirmed, on: view)
+        case let .scroll(direction, point, pages): try await scroll(direction, at: point, pages: pages, on: view)
         case let .type(text, target, clear, enter, confirmed):
-            try await type(text, into: target, clear: clear, enter: enter, confirmed: confirmed, patient: patient)
+            try await type(text, into: target, clear: clear, enter: enter, confirmed: confirmed, patient: patient, on: view)
         }
     }
 
@@ -295,11 +283,12 @@ extension MacDevice {
         let began = Date()
         for (index, step) in steps.enumerated() {
             do {
+                var settled: View?
                 if index > 0 {
-                    try await settle(since: Date())
+                    settled = try await settledView()
                     guard -began.timeIntervalSinceNow < timing.runLimit else { throw MuseFailure("The steps took too long.") }
                 }
-                try await act(step, patient: true)
+                try await act(step, patient: true, on: settled)
             } catch {
                 guard index > 0 else { throw error }
                 return await result(since: Date()).merging([
@@ -323,9 +312,10 @@ extension MacDevice {
         }
     }
 
-    private func click(_ target: MuseTarget, _ button: MacButton, confirmed: Bool, patient: Bool) async throws {
-        if patient, case let .label(label, index) = target { try await waitFor(label, index: index) }
-        let (view, texts, controls) = try await readForInput()
+    private func click(_ target: MuseTarget, _ button: MacButton, confirmed: Bool, patient: Bool, on settled: View? = nil) async throws {
+        var found: Reading?
+        if patient, case let .label(label, index) = target { found = try await waitFor(label, index: index, on: settled) }
+        let (view, texts, controls) = if let found { try use(found) } else { try await readForInput() }
         var point: CGPoint
         var asked: String?
         switch target {
@@ -368,17 +358,25 @@ extension MacDevice {
     }
 
     /// The screen of the step before may still be loading. The click itself reports a label that never shows.
-    private func waitFor(_ label: String, index: Int?) async throws {
+    /// Returns what it read if the label was there at once and the same window is still in front.
+    /// A label that only just appeared may still be moving, so that screen has to be read again.
+    private func waitFor(_ label: String, index: Int?, on settled: View?) async throws -> Reading? {
         let deadline = Date().addingTimeInterval(timing.patience)
+        var isFirst = true
         while Date() < deadline {
-            if let (view, texts, controls) = try? await read(), (try? MacTargets.find(label, index: index, texts: texts, controls: controls, space: view.space)) != nil { return }
+            if let reading = try? await read(isFirst ? settled : nil),
+               (try? MacTargets.find(label, index: index, texts: reading.texts, controls: reading.controls, space: reading.view.space)) != nil {
+                return isFirst && device.front() == reading.view.front ? reading : nil
+            }
+            isFirst = false
             try requireReady()
             try await Task.sleep(for: .seconds(timing.poll * 3))
         }
+        return nil
     }
 
-    private func press(_ combo: MacCombo, times: Int, confirmed: Bool) async throws {
-        let (view, _, _) = try await readForInput()
+    private func press(_ combo: MacCombo, times: Int, confirmed: Bool, on settled: View? = nil) async throws {
+        let (view, _, _) = try await readForInput(settled)
         if !combo.modifiers.contains(.command) { try await waitForFocus() }
         noteInput(view)
         for index in 0..<times {
@@ -400,8 +398,8 @@ extension MacDevice {
         try device.post(.key(combo))
     }
 
-    private func scroll(_ direction: MuseDirection, at position: CGPoint?, pages: Double) async throws {
-        let (view, _, _) = try await readForInput()
+    private func scroll(_ direction: MuseDirection, at position: CGPoint?, pages: Double, on settled: View?) async throws {
+        let (view, _, _) = try await readForInput(settled)
         guard let point = position.map({ view.space.fraction($0) }) ?? device.center(view.front) else {
             throw MuseFailure("There is no window to scroll at that point.")
         }
@@ -411,15 +409,15 @@ extension MacDevice {
         try device.post(.scroll(point, direction, pages: pages))
     }
 
-    private func type(_ text: String, into target: MuseTarget?, clear: Bool, enter: Bool, confirmed: Bool, patient: Bool) async throws {
-        var progress = ""
+    private func type(_ text: String, into target: MuseTarget?, clear: Bool, enter: Bool, confirmed: Bool, patient: Bool, on settled: View?) async throws {
+        var progress = "", settled = settled
         do {
             if let target {
-                try await click(target, .left, confirmed: confirmed, patient: patient)
+                try await click(target, .left, confirmed: confirmed, patient: patient, on: settled)
                 progress = "The field was clicked, but nothing was typed. "
-                try await settle(since: Date())
+                settled = try await settledView()
             }
-            let (view, _, _) = try await readForInput()
+            let (view, _, _) = try await readForInput(settled)
             try requireKeyboard(view.front)
             try await waitForFocus()
             // Decide about Return before typing, so a refusal leaves the field untouched.
@@ -554,11 +552,13 @@ extension MacDevice {
         guard now.bundle != Self.ownBundle else { throw MuseFailure("Skydive is in front. Use mac.open first.") }
     }
 
-    private func readForInput() async throws -> (View, [MuseText], [MacElement]) {
-        let (view, texts, controls) = try await read()
-        try requireUnchanged(view.front)
-        seen = view.front.pid
-        return (view, texts, controls)
+    private func readForInput(_ view: View? = nil) async throws -> Reading { try use(await read(view)) }
+
+    /// Input may follow only if the same window is still in front.
+    private func use(_ reading: Reading) throws -> Reading {
+        try requireUnchanged(reading.view.front)
+        seen = reading.view.front.pid
+        return reading
     }
 
     // MARK: - Screen
@@ -602,7 +602,7 @@ extension MacDevice {
         }
     }
 
-    private func read(_ view: View? = nil) async throws -> (View, [MuseText], [MacElement]) {
+    private func read(_ view: View? = nil) async throws -> Reading {
         let view = if let view { view } else { try await look() }
         let reader = reader, frame = view.frame
         // Both take a while, so the picture is read while macOS lists the controls.
@@ -630,6 +630,12 @@ extension MacDevice {
             if changed > 30 { return false }
         }
         return first.count == second.count
+    }
+
+    /// The screen once the last step has taken effect, for the next step to use. Nil if it is still changing.
+    private func settledView() async throws -> View? {
+        let (view, settled) = try await settle(since: Date())
+        return settled ? view : nil
     }
 
     /// Waits until the screen has reacted and two pictures in a row match.

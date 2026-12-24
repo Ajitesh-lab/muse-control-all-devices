@@ -149,3 +149,6 @@ schemes:
     build:
       targets:
         CellUseDemo: all
+    # An optimized app. Without this, comparing and searching pictures of the screen takes many times longer.
+    run:
+      config: Release

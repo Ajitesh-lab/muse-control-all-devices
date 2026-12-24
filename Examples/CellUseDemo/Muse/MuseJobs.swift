@@ -3,6 +3,12 @@ import Foundation
 /// Which longer tasks to stop.
 enum MuseJobPick: Equatable, Sendable { case one(Int), all }
 
+/// JSON built by one task and handed to the next, never shared.
+struct MuseReply: @unchecked Sendable {
+    let body: [String: Any]
+    init(_ body: [String: Any]) { self.body = body }
+}
+
 /// Longer tasks that the device works through by itself. Muse is free to talk meanwhile, and an answer that
 /// Muse breaks off cannot take the task down with it. They run one after another, because there is one pair of hands.
 @MainActor final class MuseJobs<Request: Equatable & Sendable> {
@@ -75,6 +81,15 @@ enum MuseJobPick: Equatable, Sendable { case one(Int), all }
             return job
         }
         return fresh.map(\.payload)
+    }
+
+    /// Tells Muse, along with any answer, how its longer tasks are going.
+    func addingNews(to reply: [String: Any]) -> [String: Any] {
+        guard var payload = reply["payload"] as? [String: Any] else { return reply }
+        let news = news()
+        guard !news.isEmpty else { return reply }
+        payload["tasks"] = news
+        return reply.merging(["payload": payload]) { $1 }
     }
 
     /// Returns early once everything has finished.

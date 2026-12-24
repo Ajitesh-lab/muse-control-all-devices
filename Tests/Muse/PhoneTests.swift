@@ -90,6 +90,14 @@ import Foundation
         expect(jpeg.flatMap { NSBitmapImageRep(data: $0) }?.pixelsWide == payload["width"] as? Int, "image matches the coordinates")
         expect((try? JSONSerialization.data(withJSONObject: reply)).map { $0.count < 250_000 } == true, "reply fits a message")
     }
+    do { // Something that only just appeared may still be moving
+        let (device, phone) = fresh()
+        device.labels = [("Title", 0.5, 0.1)]
+        var pictures = 0
+        device.onFrame = { pictures += 1; device.labels = [("Later", 0.2, pictures == 1 ? 0.3 : 0.6)] }
+        _ = await phone.perform("phone.run", ["steps": [["command": "tap", "label": "Later"]]])
+        expectEqual(device.log.first, "tap 0.2 0.6", "it is tapped where it ends up")
+    }
     do { // Tapping and confirmation
         let (device, phone) = fresh()
         expect(ok(await phone.perform("phone.tap", ["label": "general"])), "tap by label")

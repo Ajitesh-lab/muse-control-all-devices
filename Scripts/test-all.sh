@@ -2,7 +2,7 @@
 # Builds the iPhone app and runs every test. Installs nothing. Logs go to .build/test-logs.
 cd "$(dirname "$0")/.."
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"; L=.build/test-logs; mkdir -p $L; ok=1
-xcodebuild -project CellUseDemo.xcodeproj -scheme CellUseDemo -skipMacroValidation -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath .build/DerivedData -allowProvisioningUpdates COMPILER_INDEX_STORE_ENABLE=NO build > .build/muse-build.log 2>&1 & B=$!
+xcodebuild -project CellUseDemo.xcodeproj -scheme CellUseDemo -skipMacroValidation -configuration Release -destination 'generic/platform=iOS' -derivedDataPath .build/DerivedData -allowProvisioningUpdates COMPILER_INDEX_STORE_ENABLE=NO build > .build/muse-build.log 2>&1 & B=$!
 wait_for_build() { while kill -0 $B 2>/dev/null; do sleep 1; done; }
 # These read text from pictures, which fails when several do it at once or a build uses every core.
 (wait_for_build; s=0; for n in test-muse test-glide test-mac; do bash Scripts/$n.sh > $L/$n.log 2>&1; r=$?; echo "$n exit $r"; [ $r = 0 ] || s=1; done; exit $s) & A=$!

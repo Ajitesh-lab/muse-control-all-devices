@@ -34,7 +34,8 @@ let ownBundle = Bundle.main.bundleIdentifier ?? "com.skydive.mac"
     var keyboardElsewhere = false
     func isKeyboardElsewhere(_ front: MacFront) -> Bool { keyboardElsewhere }
     var controlList = [MacElement](), room = [CGPoint]()
-    func controls(_ front: MacFront) -> [MacElement] { controlList }
+    var reads = 0
+    func controls(_ front: MacFront) -> [MacElement] { reads += 1; return controlList }
     func makeRoom(at point: CGPoint) -> Bool { room.append(point); return false }
     var menuTitles = [MuseText]()
     func menus(_ front: MacFront) -> [MuseText] { menuTitles }
@@ -110,6 +111,22 @@ let ownBundle = Bundle.main.bundleIdentifier ?? "com.skydive.mac"
         expect((try? JSONSerialization.data(withJSONObject: reply)).map { $0.count < 250_000 } == true, "reply fits a message")
         device.bundle = ownBundle
         expect(payload(await pilot.perform("mac.screen", ["include_image": false]))["in_skydive"] as? Bool == true, "says when Skydive is in front")
+    }
+    do { // A step looks at the screen as often as it has to, and no more
+        let (device, pilot) = fresh()
+        let reply = await pilot.perform("mac.run", ["steps": [["command": "click", "label": "General"]]])
+        expect(ok(reply) && device.log == ["left 0.2 0.3"], "a step clicks: \(device.log)")
+        expectEqual(device.reads, 2, "the screen is read once for the click and once for the answer")
+        let (moving, second) = fresh()
+        moving.labels = [("Title", 0.5, 0.1)]
+        var pictures = 0
+        moving.onCapture = { pictures += 1; moving.labels = [("Later", 0.2, pictures == 1 ? 0.3 : 0.6)] }
+        _ = await second.perform("mac.run", ["steps": [["command": "click", "label": "Later"]]])
+        expectEqual(moving.log, ["left 0.2 0.6"], "something that only just appeared is clicked where it ends up")
+        let (opening, third) = fresh()
+        opening.onCapture = { opening.window = 8 }
+        let late = await third.perform("mac.run", ["steps": [["command": "click", "label": "General"]]])
+        expect(ok(late) && opening.log == ["left 0.2 0.3"], "a window that opens meanwhile is looked at, too: \(late)")
     }
     do { // Longer tasks go on while Muse talks
         let (device, pilot) = fresh()

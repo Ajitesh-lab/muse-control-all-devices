@@ -12,7 +12,7 @@ identity=${SKYDIVE_MAC_IDENTITY:-$(security find-identity -v -p codesigning | gr
 [ -n "$identity" ] || { echo "No valid Developer ID Application certificate was found." >&2; exit 1; }
 
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-swiftc -O -swift-version 6 -parse-as-library -target arm64-apple-macosx26.0 -module-name SkydiveMac \
+swiftc -O -wmo -swift-version 6 -parse-as-library -target arm64-apple-macosx26.0 -module-name SkydiveMac \
   Examples/SharedBrand/MuseTone.swift \
   Examples/CellUseDemo/Muse/{MuseNoise,MusePairing,MuseAPI,MuseChannel,MuseCall,MuseCallRules,MuseEngine,MuseSound,MuseTalk,MuseWave,MuseChime,MuseLink,MuseVault,MuseScreen,MuseCommands,MuseJobs,MuseBusy}.swift \
   Runtime/Sources/PhoneProbeCore/ScreenMatch.swift Examples/SkydiveMac/*.swift -o "$app/Contents/MacOS/SkydiveMac"
