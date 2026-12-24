@@ -10,14 +10,14 @@ build() { # name, main file, sources...
   mkdir -p "$tmp/$name"; cp "$main" "$tmp/$name/main.swift"
   swiftc -swift-version 6 Tests/Muse/Support.swift "$@" "$tmp/$name/main.swift" -o "$tmp/$name/check"
 }
-build guard Tests/Mac/GuardTests.swift "$muse"/{MuseCommands,MuseJobs}.swift "$mac"/{MacCommands,MacGuard,MacCatalog}.swift & a=$!
+build guard Tests/Mac/GuardTests.swift "$muse"/{MuseCommands,MuseJobs,MuseManners}.swift "$mac"/{MacCommands,MacGuard,MacCatalog}.swift & a=$!
 build call Tests/Mac/CallTests.swift "$muse"/{MuseCommands,MuseJobs,MuseCallRules}.swift "$mac"/{MacCommands,MacGuard,MacInput,MacKeys}.swift & c=$!
 build pill Tests/Mac/PillTests.swift Examples/SharedBrand/MuseTone.swift \
-  "$muse"/{MuseNoise,MusePairing,MuseAPI,MuseChannel,MuseCall,MuseCallRules,MuseEngine,MuseSound,MuseTalk,MuseWave,MuseChime,MuseLink,MuseVault,MuseScreen,MuseCommands,MuseJobs,MuseBusy}.swift \
+  "$muse"/{MuseNoise,MusePairing,MuseAPI,MuseChannel,MuseCall,MuseCallRules,MuseEngine,MuseSound,MuseTalk,MuseWave,MuseChime,MuseLink,MuseVault,MuseScreen,MuseCommands,MuseJobs,MuseBusy,MuseManners}.swift \
   Runtime/Sources/PhoneProbeCore/ScreenMatch.swift $(ls "$mac"/*.swift | grep -v SkydiveMacApp) & d=$!
 b=
 if [ "${1:-}" != --rules ]; then
-  build pilot Tests/Mac/PilotTests.swift "$muse"/{MuseCommands,MuseJobs,MuseScreen}.swift "$mac"/{MacCommands,MacGuard,MacCatalog,MacPilot,MacTargets}.swift Runtime/Sources/PhoneProbeCore/ScreenMatch.swift & b=$!
+  build pilot Tests/Mac/PilotTests.swift "$muse"/{MuseCommands,MuseJobs,MuseScreen,MuseManners}.swift "$mac"/{MacCommands,MacGuard,MacCatalog,MacPilot,MacTargets}.swift Runtime/Sources/PhoneProbeCore/ScreenMatch.swift & b=$!
 fi
 status=0
 wait "$a" || status=1

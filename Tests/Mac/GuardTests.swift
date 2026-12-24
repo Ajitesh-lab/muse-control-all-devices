@@ -236,4 +236,13 @@ expectEqual(parse("mac.jobs", #"{"cancel":2,"wait":900}"#), .jobs(cancel: .one(2
 expect(parse("mac.jobs", #"{"cancel":"banana"}"#) == nil && parse("mac.jobs", #"{"cancel":""}"#) == .jobs(cancel: nil, wait: 0), "a wrong number stops nothing")
 expect(MacCatalog.guide.utf8.count <= 4096, "Muse accepts the guide")
 expect(MacCatalog.whenToUse.contains("carry on with the task") && MacCatalog.spokeReminder.contains("did not cancel"), "a question does not end a task")
+// Talking to other people
+for name in ["mac.open", "mac.run", "device.guide"] {
+    let words = ((MacCatalog.commands()[name] as? [String: Any])?["description"] as? String) ?? ""
+    expect(words.contains(MuseManners.rule), "\(name) says when to stay out of a conversation")
+}
+for text in [MacCatalog.callReminder, MacCatalog.spokeReminder] {
+    expect(text.contains(MuseManners.reminder), "every answer on a call repeats it")
+}
+expect(MacCatalog.lesson.contains(MuseManners.pause) && MacCatalog.lesson.contains(MuseManners.resume), "Muse can remember the phrases")
 finish("Mac GuardTests")

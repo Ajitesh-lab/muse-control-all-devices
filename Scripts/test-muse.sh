@@ -13,8 +13,8 @@ build() { # name, main file, sources...
   "$tmp/$name/check"
 }
 build protocol Tests/Muse/ProtocolTests.swift "$muse"/{MuseNoise,MusePairing}.swift & a=$!
-build commands Tests/Muse/CommandTests.swift "$muse"/{MuseCommands,MuseJobs,MuseCatalog,MuseMessage}.swift & b=$!
-build phone Tests/Muse/PhoneTests.swift "$muse"/{MuseCommands,MuseJobs,MuseCatalog,MuseRepeats,MuseSiriFirst,MuseStepLog,MusePhone,MuseScreen,MuseMessage,MuseIcon}.swift Runtime/Sources/PhoneProbeCore/ScreenMatch.swift & c=$!
+build commands Tests/Muse/CommandTests.swift "$muse"/{MuseCommands,MuseJobs,MuseCatalog,MuseManners,MuseMessage}.swift & b=$!
+build phone Tests/Muse/PhoneTests.swift "$muse"/{MuseCommands,MuseJobs,MuseCatalog,MuseManners,MuseRepeats,MuseSiriFirst,MuseStepLog,MusePhone,MuseScreen,MuseMessage,MuseIcon}.swift Runtime/Sources/PhoneProbeCore/ScreenMatch.swift & c=$!
 status=0
 for job in $a $b $c; do wait "$job" || status=1; done
 exit $status

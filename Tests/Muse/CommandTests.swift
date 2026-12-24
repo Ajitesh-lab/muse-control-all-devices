@@ -160,4 +160,17 @@ expectEqual(parse("phone.jobs", #"{"cancel":2,"wait":900}"#), .jobs(cancel: .one
 expect(parse("phone.jobs", #"{"cancel":"banana"}"#) == nil && parse("phone.jobs", #"{"cancel":""}"#) == .jobs(cancel: nil, wait: 0), "a wrong number stops nothing")
 expect(MuseCatalog.guide.utf8.count <= 4096, "Muse accepts the guide: \(MuseCatalog.guide.utf8.count) bytes")
 expect(MuseCatalog.whenToUse.contains("carry on with the task") && MuseCatalog.spokeReminder.contains("did not cancel"), "a question does not end a task")
+// Talking to other people
+for name in ["phone.message", "phone.siri", "phone.run", "phone.open", "device.guide"] {
+    let words = ((MuseCatalog.commands()[name] as? [String: Any])?["description"] as? String) ?? ""
+    expect(words.contains(MuseManners.rule), "\(name) says when to stay out of a conversation")
+}
+for text in [MuseCatalog.callReminder, MuseCatalog.spokeReminder] {
+    expect(text.contains(MuseManners.reminder), "every answer on a call repeats it")
+}
+for text in [MuseManners.rule, MuseManners.reminder] {
+    for part in [MuseManners.pause, MuseManners.resume, "someone else"] { expect(text.contains(part), "it covers \(part)") }
+}
+expect(MuseManners.rule.contains("not sure") && MuseManners.rule.contains("do not have to say your name"), "unsure means no action, but requests need no name")
+expect(MuseManners.rule.contains("stop always counts"), "the user can stop it even while it waits")
 finish("CommandTests")

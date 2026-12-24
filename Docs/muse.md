@@ -62,6 +62,14 @@ The microphone button in Skydive starts phone control and the same live call as 
 - `MuseBusy` keeps "working" steady between two actions, so the pill and the Dynamic Island do not blink.
 - On a call, Muse says "Okay, on it" when it starts, never "I'll try", and then stays silent until it is done. This is only an instruction in the catalogs, so Muse may not always follow it.
 
+### Talking to other people
+
+- If the user is clearly talking to someone else, Muse should do nothing and stay silent. If it is not sure, it should not act.
+- **"Muse, hang on"** makes Muse ignore everything until **"Muse, I'm back"**. A task that is already running goes on, and telling Muse to stop still works. The microphone stays on, so a call still ends after 5 quiet minutes.
+- `MuseManners` holds the wording for every device. It is part of the main commands and goes along with every result on a call. These are only instructions, so Muse may not always follow them, and they are not yet confirmed on a call. Muting is the sure way.
+- `MuseEar` goes by loudness, so someone nearby can still cut Muse off while it speaks.
+- Muse has a filter of its own for speech that is not meant for it, but only for calls from its wearable class (`mcu-wearable`). It is off here, because Meta's SDK notes that it loses the first sentences of a call.
+
 ## How it fits together
 
 1. **Link** (`MusePairing`, `MuseAPI`, `MuseVault`): a one-time setup over Bluetooth. The result is kept in the device's Keychain.

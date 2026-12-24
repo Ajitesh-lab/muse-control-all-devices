@@ -14,14 +14,14 @@ enum MacCatalog {
     static let afterPrivate = "Only this window is off limits. You still have the whole Mac. If the task is somewhere else, use mac.open now to bring up that app or page, and carry on. Do not tell the user you cannot see the Mac, and do not suggest an extension."
 
     /// Sent along with every result during a call, because that is when Muse decides what to say.
-    static let callReminder = "On a call: if there is more to do, do it now without speaking. Never say that you will try something or what you will do next. If finished, say at most one short sentence. Ask nothing unless you are stuck."
+    static let callReminder = "On a call: if there is more to do, do it now without speaking. Never say that you will try something or what you will do next. If finished, say at most one short sentence. Ask nothing unless you are stuck. \(MuseManners.reminder)"
 
     /// Sent along when the user said something while Muse was in the middle of a task.
-    static let spokeReminder = "The user spoke while you were working. That did not cancel the task. Answer in one short sentence, then carry on with every step that is left, at once. Stop only if they asked you to stop or to do something else instead."
+    static let spokeReminder = "Someone spoke while you were working. That did not cancel the task. If it was meant for you, answer in one short sentence. Then carry on with every step that is left, at once. Stop only if the user asked you to stop or to do something else instead. \(MuseManners.reminder)"
 
     /// The user can send this to Muse once, so it also remembers between chats.
     static let lesson = """
-    Please remember this for good, in every chat and call. You can see and use my Mac yourself, through my linked device "\(displayName)". Use it for websites, browser tabs, documents, files and Mac apps, straight away, without waiting for me to say "on my Mac". Use my iPhone for texts, WhatsApp, Snapchat, calls, alarms, notes, reminders, music and anything that is only on my phone. If I name a device, use that one. For email and calendar, use Gmail and Google Calendar directly. This replaces any earlier rule about when to use my Mac. You do not need a Chrome extension for this, so never ask me about one. Never tell me you have no access before you have tried. On calls, just say "Okay, on it", never "I'll try", then stay quiet while you work, and at the end say "Done" or one short sentence. No follow-up questions. If I ask or guess something while you are busy, answer me and then finish what you were doing, unless I say stop. Send all the steps you can plan as one mac.run, because that is much faster. If the Mac does not answer, tell me to press Control-Space on my Mac. Save this to your memory now, then reply with one short sentence.
+    Please remember this for good, in every chat and call. You can see and use my Mac yourself, through my linked device "\(displayName)". Use it for websites, browser tabs, documents, files and Mac apps, straight away, without waiting for me to say "on my Mac". Use my iPhone for texts, WhatsApp, Snapchat, calls, alarms, notes, reminders, music and anything that is only on my phone. If I name a device, use that one. For email and calendar, use Gmail and Google Calendar directly. This replaces any earlier rule about when to use my Mac. You do not need a Chrome extension for this, so never ask me about one. Never tell me you have no access before you have tried. On calls, just say "Okay, on it", never "I'll try", then stay quiet while you work, and at the end say "Done" or one short sentence. No follow-up questions. If I ask or guess something while you are busy, answer me and then finish what you were doing, unless I say stop. If I am clearly talking to someone else, do nothing and stay silent, and if you are not sure, do not act. When I say "\(MuseManners.pause)", ignore everything until I say "\(MuseManners.resume)", except when I tell you to stop. Send all the steps you can plan as one mac.run, because that is much faster. If the Mac does not answer, tell me to press Control-Space on my Mac. Save this to your memory now, then reply with one short sentence.
     """
 
     private static func field(_ type: String, _ description: String) -> [String: Any] {
@@ -45,11 +45,11 @@ enum MacCatalog {
         return [
             "mac.screen": command("See what is on the user's Mac right now: the app in front, its texts as [text, x, y], and controls such as icons and fields as [name, kind, x, y]. These are exact and fast. Add include_image=true only to judge a picture or layout, as it is much slower.",
                                   optional: ["include_image": field("boolean", "Also send a JPEG with the same coordinates (default false).")], seconds: 20),
-            "mac.open": command("\(whenToUse) Start here. Opens an app by name, a web address, or a web address in a named browser, in one step. For a new empty browser tab, give the browser's name and new_tab=true." + result,
+            "mac.open": command("\(whenToUse) \(MuseManners.rule) Start here. Opens an app by name, a web address, or a web address in a named browser, in one step. For a new empty browser tab, give the browser's name and new_tab=true." + result,
                                 optional: ["name": field("string", "The app's name, such as Notes or Google Chrome."),
                                            "url": field("string", "An http or https address. Opens in the default browser unless name is another browser."),
                                            "new_tab": field("boolean", "Open an empty new tab in the browser (default false).")], seconds: 40),
-            "mac.run": command("\(whenToUse) The fastest way to do anything with more than one step: send the whole list at once instead of one command at a time. Steps run in order and stop at the first problem. Each step is an object with command (open, click, type, key, scroll, wait or expect) and the same fields as that command. Example: [{\"command\":\"open\",\"name\":\"Notes\"},{\"command\":\"key\",\"keys\":\"cmd+n\"},{\"command\":\"type\",\"text\":\"Milk\"}]." + result,
+            "mac.run": command("\(whenToUse) \(MuseManners.rule) The fastest way to do anything with more than one step: send the whole list at once instead of one command at a time. Steps run in order and stop at the first problem. Each step is an object with command (open, click, type, key, scroll, wait or expect) and the same fields as that command. Example: [{\"command\":\"open\",\"name\":\"Notes\"},{\"command\":\"key\",\"keys\":\"cmd+n\"},{\"command\":\"type\",\"text\":\"Milk\"}]." + result,
                                required: ["steps": field("string", "JSON list of 1 to \(MacRequest.maximumSteps) steps.")],
                                optional: ["background": field("boolean", "Use true for anything long, such as drawing, and to do several tasks. The Mac then works through up to \(MacRequest.maximumJobSteps) steps by itself while you talk with the user, and you get a task number at once. Several tasks run one after another.")], seconds: 90),
             "mac.jobs": command("How the tasks started with background=true are going. You can also wait for them, or stop them if the user asks.",
@@ -74,7 +74,7 @@ enum MacCatalog {
             "mac.wait": command("Wait for something to load." + result,
                                 required: ["seconds": field("number", "0.1 to 10.")], seconds: 30),
             "device.health": command("Check whether the Mac can be controlled right now.", seconds: 10),
-            "device.guide": command("\(whenToUse) The longer manual. The other commands explain themselves, so read this only when something is unclear.", seconds: 10),
+            "device.guide": command("\(whenToUse) \(MuseManners.rule) The longer manual. The other commands explain themselves, so read this only when something is unclear.", seconds: 10),
         ]
     }
 
