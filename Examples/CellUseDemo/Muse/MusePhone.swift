@@ -50,6 +50,7 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
     private var before: MuseFrame?
     private var typedLast = false
     private var repeats = MuseRepeats()
+    private var siriFirst = MuseSiriFirst()
     /// Longer tasks, which go on while Muse talks.
     private(set) lazy var jobs = MuseJobs<MuseRequest>(run: { [weak self] in
         guard let self else { throw CancellationError() }
@@ -77,6 +78,7 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
         do { request = try MuseRequest.parse(command, params) }
         catch { return Self.failure(error) }
         let again = params["again"] as? Bool == true
+        if let reason = siriFirst.reason(against: request) { return Self.failure(MuseFailure(reason)) }
         do { if let answer = try await answerJob(request, again: again) { return addingNews(["ok": true, "payload": answer]) } }
         catch { return Self.failure(error) }
         let previous = last
@@ -176,6 +178,10 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
         }
         var payload = try await run(request)
         repeats.finished(request, payload)
+        if let note = repeats.typingNote(for: request) { payload["typing"] = note }
+        if case .siri = request {
+            payload["note"] = "The request was given to Siri. The texts show whether it worked. If Siri is still busy, use phone.wait. If it could not do it, use the app instead of asking again."
+        }
         if case .open(let name) = request {
             payload["opened"] = name
             payload["note"] = "\(name) was opened, so this is finished. If it is gone later, the user closed it. Do not open it again."
@@ -208,6 +214,7 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
             try await Task.sleep(for: .seconds(seconds))
         case .home: try await goHome()
         case .open(let name): try await open(name)
+        case .siri(let request, _): try await askSiri(request)
         case .expect(let text, let top): try await expect(text, top: top)
         case .back:
             try await deliver(.swipe(fromX: 0.004, fromY: 0.5, toX: 0.75, toY: 0.5, duration: 0.3))
@@ -327,6 +334,7 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
             try await press(.key(.backspace))
         }
         try await typeCharacters(text)
+        repeats.typed(text)
         if enter {
             try await press(.key(.enter))
         }
@@ -345,15 +353,7 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
             try await deliver(.tap(x: icon.x, y: icon.y))
             return
         }
-        // The same pull-down that opens Search on the Home Screen.
-        try await deliver(.swipe(fromX: 0.5, fromY: 0.3, toX: 0.5, toY: 0.77, duration: 0.3))
-        _ = try await settle(since: Date())
-        // Clears an earlier search. If select all does not work, this still leaves nothing extra behind.
-        try await press(.selectAll)
-        try await press(.key(.backspace))
-        try await typeCharacters(name)
-        let found = try await settle(since: Date())
-        let texts = try await reader.texts(in: found.frame)
+        let texts = try await search(for: name)
         guard texts.contains(where: { MuseGuard.words($0.text).joined(separator: " ").contains(wanted) }) else {
             throw MuseFailure("iPhone search did not open. Use phone.screen and tap the app's icon instead.")
         }
@@ -362,6 +362,41 @@ enum MuseKeystroke: Equatable, Sendable { case key(MuseKey), selectAll }
             throw MuseFailure("Search also found a banking, payment or password app. Go home and tap the app's icon instead.")
         }
         try await press(.key(.enter))
+    }
+
+    /// Types into the search on the Home Screen, which is also where iOS 27 takes requests for Siri. Return is up to the caller.
+    private func search(for text: String) async throws -> [MuseText] {
+        try await deliver(.swipe(fromX: 0.5, fromY: 0.3, toX: 0.5, toY: 0.77, duration: 0.3))
+        _ = try await settle(since: Date())
+        // Clears an earlier search. If select all does not work, this still leaves nothing extra behind.
+        try await press(.selectAll)
+        try await press(.key(.backspace))
+        try await typeCharacters(text)
+        return try await reader.texts(in: try await settle(since: Date()).frame)
+    }
+
+    private func askSiri(_ request: String) async throws {
+        try await goHome()
+        _ = try await settle(since: Date())
+        var texts = try await search(for: request)
+        let deadline = Date().addingTimeInterval(timing.patience)
+        while !Self.shows(request, in: texts), Date() < deadline {
+            try await Task.sleep(for: .seconds(timing.poll * 4))
+            texts = try await reader.texts(in: try await freshFrame())
+        }
+        try refuseSecrets(texts)
+        guard Self.shows(request, in: texts) else { throw MuseFailure("Siri's text field did not open, so nothing was asked. Use the app instead.") }
+        // Without Siri, Return would open the top result.
+        guard !texts.contains(where: { MuseGuard.isBlockedApp($0.text) }) else {
+            throw MuseFailure("Search also found a banking, payment or password app, so nothing was asked. Use the app instead.")
+        }
+        try await press(.key(.enter))
+    }
+
+    /// Whether most words of the request are on the screen. A long one does not fit the field, and some letters are read wrongly.
+    private static func shows(_ request: String, in texts: [MuseText]) -> Bool {
+        let wanted = Set(MuseGuard.words(request)), seen = Set(texts.flatMap { MuseGuard.words($0.text) })
+        return wanted.intersection(seen).count * 2 > wanted.count
     }
 
     // MARK: - Messages

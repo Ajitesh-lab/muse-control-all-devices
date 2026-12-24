@@ -8,24 +8,26 @@ import Observation
     static let shared = SkydiveLaunch()
     private(set) var pending: Date?
     private var talking = false
+    /// Siri can stay on the screen for a while before Skydive may act.
+    private static let limit = 20.0
 
-    func request(talking: Bool = false) { self.talking = talking; pending = Date() }
+    func request(talking: Bool) { self.talking = talking; pending = Date() }
     /// Whether to start talking too. Nil when there is no recent request.
     func consume() -> Bool? {
         guard let pending else { return nil }
         self.pending = nil
-        return (0...10).contains(-pending.timeIntervalSinceNow) ? talking : nil
+        return (0...Self.limit).contains(-pending.timeIntervalSinceNow) ? talking : nil
     }
 }
 
 struct StartSkydiveIntent: AppIntent {
     static let title: LocalizedStringResource = "Start Skydive"
-    static let description = IntentDescription("Open Skydive and let your linked Muse account see and use this iPhone.")
+    static let description = IntentDescription("Open Skydive and start talking with Muse. Muse can see and use this iPhone meanwhile.")
     static var supportedModes: IntentModes { .foreground(.immediate) }
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
 
     @MainActor func perform() async throws -> some IntentResult {
-        SkydiveLaunch.shared.request()
+        SkydiveLaunch.shared.request(talking: true)
         return .result()
     }
 }
@@ -48,8 +50,29 @@ struct TalkToMuseIntent: AudioRecordingIntent {
     }
 }
 
+/// For "Hey Siri, hand off to Skydive". Never use the words "call" or "ring" in a phrase or title: Siri then phones someone.
+/// Only ever starts a call, so saying it twice does not hang up.
+/// Always opens Skydive: iOS reliably allows the microphone there, and phone control has to start there.
+struct CallSkydiveIntent: AppIntent {
+    static let title: LocalizedStringResource = "Hand off to Skydive"
+    static let description = IntentDescription("Open Skydive and start talking with Muse out loud. Muse can see and use this iPhone meanwhile.")
+    static var supportedModes: IntentModes { .foreground(.immediate) }
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+
+    @MainActor func perform() async throws -> some IntentResult {
+        SkydiveLaunch.shared.request(talking: true)
+        return .result()
+    }
+}
+
 struct SkydiveShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: CallSkydiveIntent(), phrases: [
+            "Hand off to \(.applicationName)",
+            "Let me talk to \(.applicationName)",
+            "\(.applicationName) time",
+            "Talk to \(.applicationName)"
+        ], shortTitle: "Hand off to Skydive", systemImageName: "waveform.badge.mic")
         AppShortcut(intent: TalkToMuseIntent(), phrases: [
             "Talk to Muse with \(.applicationName)",
             "Talk with \(.applicationName)"

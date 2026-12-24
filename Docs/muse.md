@@ -38,12 +38,21 @@ Control-Space, or a click on the wave, starts a live voice call with the user's 
 
 The microphone button in Skydive starts phone control and the same live call as on the Mac. The call goes on in every other app.
 
-- The Dynamic Island and Lock Screen have a microphone button. The **Talk to Muse** shortcut does the same and can be put on the Action button. It opens Skydive only when no session is running, because phone control has to start there.
+- During a call there are three buttons: the microphone mutes, the phone ends the call, the square stops everything. Muting does not stop what Muse is doing. Without it, Muse listens also while it works, so the user can always stop it by speaking.
+- The Dynamic Island and Lock Screen have a button to start a call, and to mute or end one. Muting works on a locked iPhone; unmuting (`UnmuteIntent`) needs it unlocked. Not yet confirmed on a call. The **Talk to Muse** shortcut does the same and can be put on the Action button. It opens Skydive only when no session is running, because phone control has to start there.
+- **"Hey Siri, hand off to Skydive"** (`CallSkydiveIntent`) opens Skydive, starts phone control if needed, and starts the call. It never hangs up. Phrases must not contain "call" or "ring", because Siri then phones a real number. A locked iPhone has to be unlocked first.
+- The call starts at once. Phone control connects beside it (`MuseSession.attach`) and can take many seconds. Commands from Muse wait up to 8 seconds for it. If it cannot connect, the call goes on without it.
+- The user can hear how the call is doing (`MuseChime`): a ring while calling, two low blips while reconnecting, a rising sound when Muse is there and a falling one when the call is lost. `MuseCall` pings Muse, so a lost network is noticed after about 8 seconds instead of staying silent.
+- One press of the AirPods mutes and unmutes (`PhoneMute`). iOS sends it without CallKit, and silences the microphone itself as well. Not yet confirmed on a call.
 - `MuseAudioSession` is the only place that sets up the iPhone's sound. `MuseKeepAlive` plays silence all the time, and would switch the microphone off if it set it up itself.
 - `MuseEngine` holds the microphone and speaker of a call. iOS stops the sound whenever headphones or the speaker take over, also right after a call starts. Always resume the same engine: building a new one makes iOS switch again, in an endless loop with no sound and a frozen screen. Starting and stopping runs on `MuseSoundQueue`, never on the main thread. `muse-sound.json` lists the iPhone's error codes, also when a call could not start.
 - Talking over Muse: `MuseEar` notices the user from the microphone's loudness and silences Muse at once, without waiting for Muse to notice. Tapping the wave does the same. `Library/Caches/muse-sound.json` holds numbers about the last call's sound, with no sound and no words.
-- `MuseRepeats` stops Muse from opening an app again that the user closed, or sending the same text twice within 90 seconds.
-- A phone call or Siri ends the call with Muse, because iOS may not give the microphone back in the background. The session goes on.
+- `MuseRepeats` stops Muse from opening an app again that the user closed, or sending the same text twice within 90 seconds. It also stops the same longer text from being typed a third time within 4 minutes, and tells Muse to check what is missing instead.
+- `phone.siri` types one request to Siri in the Home Screen search ("Search or Ask" in iOS 27) and presses Return. It is the quickest way to do one thing that is built into the iPhone, such as music, timers, alarms, reminders and settings. Muse works out what the user means, such as the title and artist of a song. Texts, other apps and anything with several steps stay with the other commands. Requests that call, text, delete or unlock need a yes, and payment apps stay blocked (`MuseGuard.check(siri:)`). Not yet confirmed on the phone, including whether typing to Siri ends a call the way speaking to it does.
+- `MuseSiriFirst` turns back the first try to open Clock, Music or Reminders and points Muse to `phone.siri`. The next try within a minute goes through, for when Siri failed or the user wants to see the app.
+- `Library/Caches/muse-steps.json` lists the last 40 actions with their time and result, and why Siri or an app did not open. It holds no typed text and nothing from the screen.
+- If Muse has not been open for a while, Skydive can stay on "Reconnecting". Opening the Muse app first fixes it. The README shows a shortcut that does both.
+- A phone call or Siri ends the call with Muse, because iOS may not give the microphone back in the background. The session goes on. In the first 10 seconds of a call `MuseSound` takes the microphone back instead, because Siri may still be finishing.
 
 ## Talking while Muse works
 
@@ -51,6 +60,7 @@ The microphone button in Skydive starts phone control and the same live call as 
 - `phone.run` and `mac.run` with `background=true` hand the device up to 60 steps (`MuseJobs`). They go on while Muse talks. Several tasks wait in line, because there is one pair of hands. Muse can look at the screen between two steps, and `phone.jobs` / `mac.jobs` shows progress or stops a task.
 - On the Mac, a longer task pauses while the user has the mouse and then goes on.
 - `MuseBusy` keeps "working" steady between two actions, so the pill and the Dynamic Island do not blink.
+- On a call, Muse says "Okay, on it" when it starts, never "I'll try", and then stays silent until it is done. This is only an instruction in the catalogs, so Muse may not always follow it.
 
 ## How it fits together
 

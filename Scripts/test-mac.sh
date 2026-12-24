@@ -13,7 +13,7 @@ build() { # name, main file, sources...
 build guard Tests/Mac/GuardTests.swift "$muse"/{MuseCommands,MuseJobs}.swift "$mac"/{MacCommands,MacGuard,MacCatalog}.swift & a=$!
 build call Tests/Mac/CallTests.swift "$muse"/{MuseCommands,MuseJobs,MuseCallRules}.swift "$mac"/{MacCommands,MacGuard,MacInput,MacKeys}.swift & c=$!
 build pill Tests/Mac/PillTests.swift Examples/SharedBrand/MuseTone.swift \
-  "$muse"/{MuseNoise,MusePairing,MuseAPI,MuseChannel,MuseCall,MuseCallRules,MuseEngine,MuseSound,MuseTalk,MuseWave,MuseLink,MuseVault,MuseScreen,MuseCommands,MuseJobs,MuseBusy}.swift \
+  "$muse"/{MuseNoise,MusePairing,MuseAPI,MuseChannel,MuseCall,MuseCallRules,MuseEngine,MuseSound,MuseTalk,MuseWave,MuseChime,MuseLink,MuseVault,MuseScreen,MuseCommands,MuseJobs,MuseBusy}.swift \
   Runtime/Sources/PhoneProbeCore/ScreenMatch.swift $(ls "$mac"/*.swift | grep -v SkydiveMacApp) & d=$!
 b=
 if [ "${1:-}" != --rules ]; then

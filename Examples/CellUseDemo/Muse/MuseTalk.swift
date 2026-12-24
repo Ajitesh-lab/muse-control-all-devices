@@ -5,7 +5,12 @@ import Observation
 @MainActor @Observable final class MuseTalk {
     enum State: Equatable { case off, connecting, listening, thinking, speaking }
 
-    private(set) var state = State.off
+    private(set) var state = State.off {
+        didSet { if state != oldValue { ring(after: oldValue) } }
+    }
+    /// The call worked before and is coming back.
+    private(set) var isReconnecting = false
+    @ObservationIgnored private var wasConnected = false
     /// What Muse is saying.
     private(set) var caption = ""
     /// Muse is saying it, or only just did. Old words never come back.
@@ -21,6 +26,9 @@ import Observation
     @ObservationIgnored let sound = MuseSound()
     #if os(macOS)
     @ObservationIgnored private let squeeze = MacMute()
+    #else
+    @ObservationIgnored private let squeeze = PhoneMute()
+    @ObservationIgnored private let ringer = MuseRinger()
     #endif
     @ObservationIgnored private var call: MuseCall?
     @ObservationIgnored private var turn = 0
@@ -61,14 +69,13 @@ import Observation
         guard !isOn else { return }
         turn += 1
         let turn = turn
+        wasConnected = false; isReconnecting = false
         state = .connecting
         caption = ""; problem = ""; needsMicrophone = false
         early = []; isThinking = false; lastActivity = Date()
         silence()
         mute(false)
-        #if os(macOS)
         squeeze.start { [weak self] in self?.mute($0) }
-        #endif
         Task {
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
                 if turn == self.turn { needsMicrophone = true; end("Allow the microphone so Muse can hear you.") }
@@ -88,10 +95,15 @@ import Observation
     func stop() { end("") }
 
     /// Only ever called when the user presses the button.
-    func toggleMute() {
-        mute(!isMuted)
-        #if os(macOS)
+    func toggleMute() { setMuted(!isMuted) }
+
+    /// The call and whatever Muse is doing go on. Muse only stops hearing the user.
+    func setMuted(_ muted: Bool) {
+        mute(muted)
         squeeze.tell(isMuted)
+        #if os(iOS)
+        // iOS kept the microphone silent, so never show that Muse can hear the user.
+        if !isMuted, squeeze.isMuted { mute(true) }
         #endif
     }
 
@@ -118,13 +130,12 @@ import Observation
         sound.stop()
         // Every call starts with the microphone on.
         mute(false)
-        #if os(macOS)
         squeeze.stop()
-        #endif
         call?.hangUp(); call = nil
         early = []
         silence()
         problem = reason
+        isReconnecting = false
         state = .off
     }
 
@@ -157,6 +168,8 @@ import Observation
             call = nil
             isThinking = false
             if Date().timeIntervalSince(began) > 30 { attempt = 0; isFresh = false }
+            // Say so at once. Until now the user believes Muse is listening.
+            if outcome == .lost || outcome == .refused { isReconnecting = wasConnected; state = .connecting }
             switch outcome {
             case .hungUp: return end("")
             case .goodbye:
@@ -191,6 +204,7 @@ import Observation
         case .ready:
             early.forEach { call?.speak($0) }
             early = []
+            wasConnected = true; isReconnecting = false
             state = .listening
         case .play(let voice): lastActivity = Date(); isThinking = false; sound.play(voice)
         case .flush: sound.flush(); silence()
@@ -204,6 +218,17 @@ import Observation
         case .hold, .goodbye, .wrongChat: break
         }
         refresh()
+    }
+
+    /// Lets the user hear whether the call is connecting, connected or lost.
+    private func ring(after old: State) {
+        #if os(iOS)
+        switch state {
+        case .connecting: ringer.play(isReconnecting ? .reconnecting : .calling)
+        case .off: if problem.isEmpty { ringer.stop() } else { ringer.play(.failed) }
+        case .listening, .thinking, .speaking: if old == .connecting { ringer.play(.connected) }
+        }
+        #endif
     }
 
     private func refresh() {

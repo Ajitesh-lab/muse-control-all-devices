@@ -5,10 +5,15 @@ struct MuseFace: Equatable {
     enum Step { case link, phone, ready, starting, running }
     var step: Step
     var talk = MuseTalk.State.off
+    var isReconnecting = false
     var isConnected = true
     var isWorking = false
+    /// The call goes on, but Muse cannot hear the user.
+    var isMuted = false
     var waiting = ""
     var caption = ""
+    /// Something still going on beside the call.
+    var note = ""
     /// The user has not started Muse here yet, so the screen says how.
     var isNew = false
     var problem = ""
@@ -25,8 +30,8 @@ struct MuseFace: Equatable {
             if isWorking, talk != .speaking { return "Working" }
             return switch talk {
             case .off: "Muse is on"
-            case .connecting: "Calling"
-            case .listening: "Listening"
+            case .connecting: isReconnecting ? "Reconnecting" : "Calling"
+            case .listening: isMuted ? "Muted" : "Listening"
             case .thinking: "Thinking"
             case .speaking: "Talking"
             }
@@ -42,6 +47,8 @@ struct MuseFace: Equatable {
         case .running:
             if !waiting.isEmpty { return waiting }
             if !caption.isEmpty { return caption }
+            if isMuted { return "Muse can’t hear you until you unmute." }
+            if !note.isEmpty { return note }
             return talk == .off ? "Ask in the Muse app. Keep your iPhone unlocked, with the screen on." : ""
         }
     }
@@ -53,7 +60,7 @@ struct MuseFace: Equatable {
             if talk == .speaking { return .speak }
             if isWorking || talk == .thinking { return .work }
             if talk == .connecting || !isConnected { return .wait }
-            return talk == .listening ? .listen : .rest
+            return talk == .listening && !isMuted ? .listen : .rest
         }
     }
 }
@@ -62,6 +69,7 @@ struct MuseStage: View {
     let face: MuseFace
     var meter: MuseMeter?
     var act: () -> Void = {}
+    var mute: () -> Void = {}
     var stop: () -> Void = {}
     var interrupt: () -> Void = {}
     @Namespace private var glass
@@ -82,6 +90,7 @@ struct MuseStage: View {
         .background { backdrop }
         .animation(still ? nil : .smooth(duration: 0.35), value: face)
         .sensoryFeedback(.impact(weight: .light), trigger: face.talk == .listening) { _, isListening in isListening }
+        .sensoryFeedback(.impact(weight: .light), trigger: face.isMuted)
     }
 
     private var middle: some View {
@@ -120,7 +129,7 @@ struct MuseStage: View {
 
     private var controls: some View {
         GlassEffectContainer(spacing: 20) {
-            HStack(spacing: 28) {
+            HStack(spacing: 24) {
                 switch face.step {
                 case .link, .phone:
                     Button(action: act) { Text(face.step == .link ? "Link Muse" : "Set up").font(.headline).padding(.horizontal, 36).frame(minHeight: 56) }
@@ -132,7 +141,9 @@ struct MuseStage: View {
                     if face.talk == .off {
                         round("mic.fill", "Talk to Muse", tint: .blue, action: act).glassEffectID("main", in: glass)
                     } else {
-                        round("mic.slash.fill", "Stop talking", action: act).glassEffectID("main", in: glass)
+                        round(face.isMuted ? "mic.slash.fill" : "mic.fill", face.isMuted ? "Unmute" : "Mute", tint: face.isMuted ? .orange : nil, action: mute)
+                            .glassEffectID("mute", in: glass)
+                        round("phone.down.fill", "End call", action: act).glassEffectID("main", in: glass)
                     }
                     round("stop.fill", "Stop session", tint: .red, action: stop).glassEffectID("stop", in: glass)
                 }

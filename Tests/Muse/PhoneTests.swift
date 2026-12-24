@@ -262,6 +262,47 @@ import Foundation
         expect(!ok(await phone.perform("phone.open", ["name": "Notes"])), "search that did not open")
         expect(device.log.last != "enter", "no Return without a result")
     }
+    do { // Asking Siri
+        let (device, phone) = fresh()
+        device.outsideApp = false
+        device.labels = [("Maps", 0.6, 0.5)]
+        device.results = [("Play Back in Black by AC/DC", 0.5, 0.2)]
+        let song = ["request": "Play Back in Black by AC/DC"]
+        let reply = await phone.perform("phone.siri", song)
+        expect(ok(reply) && (reply["payload"] as? [String: Any])?["note"] != nil, "Siri is asked, also from inside Skydive: \(reply)")
+        expectEqual(device.typed, "Play Back in Black by AC/DC", "the whole request is typed")
+        expect(device.log.first == "home" && device.log.last == "enter", "home first, Return last: \(device.log)")
+        device.log = []; device.typed = ""
+        let twice = await phone.perform("phone.siri", song)
+        expect((twice["payload"] as? [String: Any])?["already_done"] as? Bool == true && device.log.isEmpty, "Siri is not asked twice")
+        expect(error(await phone.perform("phone.siri", ["request": "Call mum"])).hasPrefix("needs_confirmation"), "a phone call needs a yes")
+        expectEqual(device.log, [], "and a refusal does nothing")
+        for (shown, name) in [([("Calendar", 0.5, 0.2)], "a field that did not open"), ([("Play Halo", 0.5, 0.2), ("PayPal", 0.5, 0.4)], "a blocked app among the results")] {
+            device.results = shown; device.labels = [("Maps", 0.6, 0.5)]; device.log = []
+            expect(!ok(await phone.perform("phone.siri", ["request": "Play Halo"])) && device.log.last != "enter", "no Return with \(name)")
+        }
+    }
+    do { // Siri before Clock and Music
+        let (device, phone) = fresh()
+        device.installed = ["Clock", "Music", "Notes"]
+        let first = await phone.perform("phone.open", ["name": "Clock"])
+        expect(error(first).contains("phone.siri") && device.log.isEmpty, "Clock is not opened before Siri was asked: \(first)")
+        expect(ok(await phone.perform("phone.open", ["name": "Clock"])), "but it opens when Muse insists")
+        let (other, second) = fresh()
+        other.installed = ["Music", "Notes"]
+        let steps = #"[{"command":"open","name":"Apple Music"},{"command":"tap","label":"Search"}]"#
+        expect(error(await second.perform("phone.run", ["steps": steps])).contains("phone.siri"), "also not as a list of steps")
+        let (third, job) = fresh()
+        expect(error(await job.perform("phone.run", ["steps": steps, "background": true])).contains("phone.siri") && third.log.isEmpty, "or as a longer task")
+        expect(ok(await fresh().1.perform("phone.home", [:])), "other actions are free")
+        var rule = MuseSiriFirst()
+        let now = Date()
+        expect(rule.reason(against: .open("Notes"), at: now) == nil, "other apps are free")
+        expect(rule.reason(against: .siri("Play Halo", confirmed: false), at: now) == nil && rule.reason(against: .open("Music"), at: now + 20) == nil, "the app is free once Siri was asked")
+        expect(rule.reason(against: .open("Music"), at: now + 90) != nil, "only for a short while")
+        let log = MuseStepLog().adding("phone.tap", began: now, reply: ["ok": false, "error": "\"Secret\" is not on the screen."]).adding("phone.siri", began: now, reply: ["ok": true])
+        expect(log.steps.count == 2 && log.steps[0].reason == nil && !log.steps[0].worked && log.steps[1].worked, "the log keeps nothing from the screen")
+    }
     do { // Lost control
         let (device, phone) = fresh()
         device.frozen = true
@@ -389,6 +430,30 @@ import Foundation
         let failed = await phone.perform("phone.open", ["name": "Chase"])
         let retried = await phone.perform("phone.open", ["name": "Chase"])
         expect(!ok(failed) && !ok(retried), "something that failed is not called done")
+    }
+    do { // Typing the same description over and over
+        let (device, phone) = fresh()
+        device.labels = [("Describe a shortcut", 0.4, 0.6)]
+        let text = "open linkedin and twitter"
+        func typing(_ params: [String: Any] = [:]) async -> [String: Any] {
+            (await phone.perform("phone.type", ["text": text].merging(params) { $1 }))["payload"] as? [String: Any] ?? [:]
+        }
+        expect((await typing()["typing"] as? String)?.contains("Do not type it again") == true, "Muse hears that the text was typed")
+        expect((await typing()["typing"] as? String)?.contains("2 times") == true, "the second time it hears that this does not help")
+        device.typed = ""
+        let third = await typing()
+        expect(third["already_done"] as? Bool == true && device.typed.isEmpty, "a third time is not typed")
+        expect(third["texts"] != nil, "it still gets the screen")
+        let steps: [[String: Any]] = [["command": "tap", "label": "Describe a shortcut"], ["command": "type", "text": "Open LinkedIn and Twitter."]]
+        let inSteps = await phone.perform("phone.run", ["steps": steps])
+        expect((inSteps["payload"] as? [String: Any])?["already_done"] as? Bool == true && device.typed.isEmpty, "also not inside a list of steps")
+        expect(ok(await phone.perform("phone.type", ["text": "every day at 9 am, " + text])) && device.typed.hasPrefix("every day"), "a better text is typed at once")
+        device.typed = ""
+        _ = await typing(["again": true])
+        expectEqual(device.typed, text, "unless it is really needed again")
+        device.typed = ""
+        for _ in 0..<4 { _ = await phone.perform("phone.type", ["text": "milk"]) }
+        expectEqual(device.typed, "milkmilkmilkmilk", "short words may be typed as often as needed")
     }
     do { // What counts as a repeat, and for how long
         var repeats = MuseRepeats()

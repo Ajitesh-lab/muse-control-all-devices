@@ -10,6 +10,7 @@ Talk to [Muse](https://muse.ai) and have it use your iPhone and Mac for you: ope
 ## What it can do
 
 - **Live voice calls.** Talk while you walk, and talk over Muse to interrupt it.
+- **Hand simple things to Siri.** Music, timers, alarms, reminders and settings go straight to Siri, which is faster than tapping through apps. Muse works out what you mean first, so "play the Iron Man song" becomes "Play Back in Black by AC/DC".
 - **Work in any app.** Muse reads the screen, taps, types, scrolls and opens apps.
 - **Keep working while you talk.** Longer tasks run in the background, and you can ask how they are going or stop them.
 - **Pick the right device.** The iPhone for texts, calls, music and notes. The Mac for websites, documents and files.
@@ -26,7 +27,7 @@ Some newer parts are not yet confirmed on real devices. [Docs/muse.md](Docs/muse
 ## Using it
 
 - **Mac:** press Control-Space and speak. A small glass pill shows a wave: green when Muse listens, indigo when it talks, blue when it works. Click the wave to start a call, and again to end it. The microphone button mutes you while the call goes on, and so does squeezing your AirPods. The red square stops Muse, and so does pressing Escape twice.
-- **iPhone:** open Skydive, tap the microphone and speak. The call goes on in every other app, and the Dynamic Island has a microphone button.
+- **iPhone:** open Skydive, tap the microphone and speak. The call goes on in every other app, and the Dynamic Island has buttons to mute yourself and to end the call. Squeezing your AirPods mutes you too. Muse keeps working while you are muted.
 
 ## Privacy and control
 
@@ -78,6 +79,32 @@ Skydive’s [embedded tunnel](Docs/embedded-tunnel.md) routes phone-control traf
 To turn it off, open **Settings → Phone control → … → Disconnect** in Skydive. Reconnect your usual VPN if needed.
 
 </details>
+
+## Start it with one tap on iPhone
+
+If Skydive keeps saying **Reconnecting**, the Muse app is probably not open. Open Muse first, then Skydive. A shortcut can do both for you.
+
+**Make the shortcut**
+
+1. Open Apple's **Shortcuts** app and tap **+**.
+2. Add **Open App** and choose **Muse**.
+3. Add **Wait** and set it to 2 seconds. Use a little more if Skydive still says Reconnecting.
+4. Add **Hand off to Skydive**. It opens Skydive and starts talking to Muse. To only open the app, use **Open App** with **Skydive** instead.
+5. Name it something like **Muse Time**. Avoid the words "call" and "ring", because Siri may phone someone.
+
+Open Skydive once by hand before this, so you can allow the session, the microphone and phone control.
+
+**Choose how to start it**
+
+| Start with | Where to set it up |
+|:--|:--|
+| Your voice | Say "Hey Siri, Muse Time" |
+| Action button | **Settings → Action Button → Shortcut** |
+| Double or triple tap on the back | **Settings → Accessibility → Touch → Back Tap** |
+| Home Screen icon | The shortcut's share menu → **Add to Home Screen** |
+| A time, a place, or your headphones connecting | **Shortcuts → Automation → +**, then run this shortcut |
+
+The iPhone has to be unlocked. "Hey Siri, hand off to Skydive" also works without a shortcut, but does not open Muse first.
 
 ## Build for iPhone
 

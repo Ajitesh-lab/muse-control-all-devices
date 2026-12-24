@@ -124,42 +124,56 @@ import UserNotifications
     private(set) var ending = ""
     private(set) var history = [Entry]()
     private let busy = MuseBusy()
+    @ObservationIgnored private var log = MuseStepLog()
     var isWorking: Bool { busy.isOn }
     @ObservationIgnored private var answered = 0
     @ObservationIgnored private var finished: Date?
     @ObservationIgnored private var phone: MusePhone?
+    @ObservationIgnored private var device: LivePhone?
+    /// Phone control is still connecting. The call does not wait for it.
+    var isPhoneComing = false
+    var hasPhone: Bool { active && phone != nil }
+    /// How long a command from Muse waits for phone control.
+    private static let phoneWait = 8.0
     @ObservationIgnored private var monitor: Task<Void, Never>?
     @ObservationIgnored private let awake = MuseKeepAlive()
     @ObservationIgnored private let activity = MuseActivity()
 
-    func start(_ model: ProbeModel) throws {
-        guard !active, let session = model.session else { return }
-        try awake.start()
-        let device = LivePhone(model: model, session: session)
-        let phone = MusePhone(device: device)
-        self.phone = phone
-        phone.warmUp()
+    /// With `talking` the call starts at once. `attach` adds phone control when it is ready.
+    func start(_ model: ProbeModel, talking: Bool) throws {
+        guard !active else { return }
+        do { try awake.start() } catch {
+            // Siri may still hold the sound. The call opens its own, and keeps the app running.
+            guard talking else { awake.stop(); throw error }
+        }
         active = true
         ending = ""
         history = []
         finished = nil
         busy.reset()
-        phone.jobs.onChange = { [weak self] in self?.follow($0.state, areOpen: !phone.jobs.open.isEmpty) }
-        // Nobody else reads this signal. Setting it keeps pictures of the screen out of the test recorder.
-        model.liveFrameSignal = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1)).continuation
         activity.start()
         SkydiveRemote.shared.onTalk = { [weak self] wanted in self?.setTalking(wanted) }
+        SkydiveRemote.shared.onMute = { [weak self] wanted in self?.setMuted(wanted) }
         link.onCommand = { [weak self] command, params in
             guard let self, self.active else { return ["ok": false, "error": "The session has ended."] }
+            guard let phone = await self.readyPhone() else {
+                let reason = self.isPhoneComing ? "Phone control is still connecting. Keep talking and try again in a few seconds."
+                    : "Phone control is not connected. Talking still works. Tell the user to open Skydive to connect it."
+                return ["ok": false, "error": reason]
+            }
             return await self.carryOut(command, params, phone)
         }
-        link.onConnectionLost = { phone.dropWaiting() }
+        link.onConnectionLost = { [weak self] in self?.phone?.dropWaiting() }
         link.connect()
+        if talking { setTalking(true) }
         monitor = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self, self.active else { return }
-                guard device.connected else {
+                if self.phone == nil, !self.isPhoneComing, !self.talk.isOn {
+                    self.stop(model, reason: self.talk.problem); return
+                }
+                guard self.device?.connected != false else {
                     self.stop(model, reason: "Phone control disconnected. Tap the microphone to reconnect."); return
                 }
                 if self.link.state == .relink {
@@ -171,6 +185,24 @@ import UserNotifications
         }
     }
 
+    /// Lets Muse see and use the iPhone from now on.
+    func attach(_ model: ProbeModel) {
+        guard active, phone == nil, let session = model.session else { return }
+        let device = LivePhone(model: model, session: session), phone = MusePhone(device: device)
+        self.device = device
+        self.phone = phone
+        phone.warmUp()
+        phone.jobs.onChange = { [weak self] in self?.follow($0.state, areOpen: !phone.jobs.open.isEmpty) }
+        // Nobody else reads this signal. Setting it keeps pictures of the screen out of the test recorder.
+        model.liveFrameSignal = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1)).continuation
+    }
+
+    private func readyPhone() async -> MusePhone? {
+        let deadline = Date().addingTimeInterval(Self.phoneWait)
+        while phone == nil, active, isPhoneComing, Date() < deadline { try? await Task.sleep(for: .milliseconds(100)) }
+        return active ? phone : nil
+    }
+
     /// The buttons in the app and the Dynamic Island, and the Action button. Nil switches it over.
     func setTalking(_ wanted: Bool?) {
         guard active else { return }
@@ -178,15 +210,23 @@ import UserNotifications
         showActivity()
     }
 
+    /// The mute buttons in the app and the Dynamic Island. Muse goes on with what it is doing.
+    func setMuted(_ muted: Bool) {
+        guard active else { return }
+        talk.setMuted(muted)
+        showActivity()
+    }
+
     func stop(_ model: ProbeModel, reason: String = "") {
         guard active else { return }
         active = false
         SkydiveRemote.shared.onTalk = nil
+        SkydiveRemote.shared.onMute = nil
         // Before the keep-alive sound, which lets go of the iPhone's sound.
         talk.stop()
         ending = reason
         monitor?.cancel(); monitor = nil
-        phone?.cancel(); phone = nil
+        phone?.cancel(); phone = nil; device = nil
         busy.reset()
         link.onCommand = nil
         link.onConnectionLost = nil
@@ -211,6 +251,8 @@ import UserNotifications
         history = Array(([entry] + history).prefix(30))
         showActivity()
         let reply = await phone.perform(command, params)
+        log = log.adding(command, began: entry.date, reply: reply)
+        log.save()
         if let index = history.firstIndex(where: { $0.id == entry.id }) {
             let stopped = (reply["payload"] as? [String: Any])?["stopped_at"] != nil
             history[index].result = reply["ok"] as? Bool == true && !stopped ? .done : .refused
@@ -238,12 +280,12 @@ import UserNotifications
     private func showActivity() {
         let voice: SkydiveAttributes.Voice = switch talk.state {
         case .off: .off
-        case .connecting: .connecting
+        case .connecting: talk.isReconnecting ? .reconnecting : .connecting
         case .listening: .listening
         case .thinking: .thinking
         case .speaking: .speaking
         }
-        activity.show(.init(isLinked: link.state == .ready, isWorking: isWorking, voice: voice))
+        activity.show(.init(isLinked: link.state == .ready, isWorking: isWorking, isMuted: talk.isMuted, voice: voice))
     }
 
     /// What the user sees. Never include typed text or anything read from the screen.
@@ -258,6 +300,7 @@ import UserNotifications
         case "phone.key": "Pressed a key"
         case "phone.swipe": "Scrolled"
         case "phone.open": "Opened an app"
+        case "phone.siri": "Asked Siri"
         case "phone.home": "Went to the Home Screen"
         case "phone.back": "Went back"
         default: nil

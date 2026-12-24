@@ -12,12 +12,12 @@ import WidgetKit
                     Text("Muse can see and use this iPhone").font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-                TalkButton(voice: context.state.voice)
+                CallButtons(state: context.state)
             }.padding(18)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { Mark(state: context.state, height: 34).frame(maxHeight: .infinity) }
-                DynamicIslandExpandedRegion(.trailing) { TalkButton(voice: context.state.voice) }
+                DynamicIslandExpandedRegion(.trailing) { CallButtons(state: context.state) }
                 DynamicIslandExpandedRegion(.center) {
                     Text(context.state.title).font(.headline).contentTransition(.opacity).frame(maxHeight: .infinity)
                 }
@@ -25,9 +25,7 @@ import WidgetKit
                 Mark(state: context.state, height: 20)
             } compactTrailing: {
                 // The microphone being on must never be a surprise.
-                Image(systemName: context.state.voice == .off ? "mic.slash.fill" : "mic.fill").font(.caption)
-                    .foregroundStyle(context.state.voice == .off ? Color.secondary : .green)
-                    .accessibilityLabel(context.state.voice == .off ? "Microphone off" : "Microphone on")
+                MicrophoneSign(state: context.state)
             } minimal: {
                 Mark(state: context.state, height: 20)
             }
@@ -48,18 +46,36 @@ private struct Mark: View {
     }
 }
 
-/// Turns the microphone on or off from any app.
-private struct TalkButton: View {
-    let voice: SkydiveAttributes.Voice
+/// Whether Muse can hear the user.
+private struct MicrophoneSign: View {
+    let state: SkydiveAttributes.ContentState
 
     var body: some View {
-        if voice == .off {
-            Button(intent: StartTalkingIntent()) { label("mic.fill", .blue) }
-                .buttonStyle(.plain).accessibilityLabel("Talk to Muse")
-        } else {
-            Button(intent: StopTalkingIntent()) { label("mic.slash.fill", .red) }
-                .buttonStyle(.plain).accessibilityLabel("Stop talking")
+        let isOff = state.voice == .off
+        Image(systemName: isOff || state.isMuted ? "mic.slash.fill" : "mic.fill").font(.caption)
+            .foregroundStyle(isOff ? Color.secondary : state.isMuted ? .orange : .green)
+            .accessibilityLabel(isOff ? "Microphone off" : state.isMuted ? "Muted" : "Microphone on")
+    }
+}
+
+/// Starts, mutes and ends the call from any app.
+private struct CallButtons: View {
+    let state: SkydiveAttributes.ContentState
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if state.voice == .off {
+                Button(intent: StartTalkingIntent()) { label("mic.fill", .blue) }.accessibilityLabel("Talk to Muse")
+            } else {
+                if state.isMuted {
+                    Button(intent: UnmuteIntent()) { label("mic.slash.fill", .orange) }.accessibilityLabel("Unmute")
+                } else {
+                    Button(intent: MuteIntent()) { label("mic.fill", .gray) }.accessibilityLabel("Mute")
+                }
+                Button(intent: StopTalkingIntent()) { label("phone.down.fill", .red) }.accessibilityLabel("End call")
+            }
         }
+        .buttonStyle(.plain)
     }
 
     private func label(_ symbol: String, _ colour: Color) -> some View {

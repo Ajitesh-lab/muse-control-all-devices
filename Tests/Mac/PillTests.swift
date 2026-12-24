@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 
 @MainActor func face(_ talk: MuseTalk.State, working: Bool = false, caption: String = "") -> MacFace {
@@ -60,6 +61,16 @@ private struct Host: View {
     let talk = MuseTalk()
     talk.toggleMute()
     expect(!talk.isMuted, "there is nothing to mute without a call")
+    talk.setMuted(true)
+    expect(!talk.isMuted && !talk.sound.isMuted, "a late press in the Dynamic Island cannot mute the next call")
+
+    // Sounds of a call
+    for chime in MuseChime.allCases {
+        let player = try? AVAudioPlayer(data: chime.file)
+        expect((0.3...1.1).contains(player?.duration ?? 0), "\(chime) is a short sound that can be played")
+        expect(chime.every.map { $0 > player?.duration ?? 9 } ?? true, "\(chime) leaves room to talk between two rings")
+    }
+    expect(Set(MuseChime.allCases.map(\.file)).count == MuseChime.allCases.count, "every sound is different")
 
     // Place, as on a screen of 1920 by 1080
     let area = CGRect(x: 0, y: 0, width: 1920, height: 1050)

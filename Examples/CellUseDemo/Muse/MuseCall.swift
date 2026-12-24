@@ -10,6 +10,8 @@ import Foundation
     private static let readyLimit = 25.0, goodbyeLimit = 3.0
     /// Muse normally notices the user within a second.
     private static let noticeLimit = 3.0
+    /// A lost network says nothing by itself, so the call asks for a sign of life.
+    private static let pulse = 3.0, silenceLimit = 8.0
     private let lease: MuseLease
     private let onAction: @MainActor (MuseCallRules.Action) -> Void
     private let started = Date()
@@ -22,6 +24,8 @@ import Foundation
     private var farewell: Int64?
     private var end: End?
     private var isHeld = false
+    private var lastSign = Date()
+    private var answersPings = false
     private var sending: Task<Void, any Error>?
 
     var isReady: Bool { rules.isReady && end == nil }
@@ -43,6 +47,8 @@ import Foundation
         task.resume()
         let watchdog = Task { try await Task.sleep(for: .seconds(Self.readyLimit)); task.cancel() }
         defer { watchdog.cancel() }
+        let pulse = Task { [weak self] in await self?.watchPulse(task) }
+        defer { pulse.cancel() }
         do {
             let transport = try await MuseChannel.handshake(task)
             self.transport = transport
@@ -56,6 +62,7 @@ import Foundation
             write(["type": "hatch.voice.capability.offer", "end_call_stop": 1])
             while true {
                 guard let frame = try transport.decryptFrame(try await MuseChannel.receive(task)) else { continue }
+                lastSign = Date()
                 if frame.streamId == farewell { return end ?? .hungUp }
                 guard frame.streamId == stream, end == nil else { continue }
                 if try handle(frame) { watchdog.cancel() }
@@ -63,6 +70,19 @@ import Foundation
         } catch {
             let status = (task.response as? HTTPURLResponse)?.statusCode
             return end ?? (status == 401 || status == 403 || error as? MuseCallError == .refused ? .refused : .lost)
+        }
+    }
+
+    /// Ends a call whose network has gone, so `MuseTalk` can say so and reconnect.
+    private func watchPulse(_ task: URLSessionWebSocketTask) async {
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .seconds(Self.pulse)) } catch { return }
+            // Never judge a server that does not answer pings at all.
+            if isReady, answersPings, Date().timeIntervalSince(lastSign) > Self.silenceLimit { task.cancel(); return }
+            task.sendPing { [weak self] error in
+                guard error == nil else { return }
+                Task { @MainActor in self?.answersPings = true; self?.lastSign = Date() }
+            }
         }
     }
 

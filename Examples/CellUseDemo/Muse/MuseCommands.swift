@@ -67,10 +67,13 @@ enum MuseRequest: Equatable, Sendable {
     case jobs(cancel: MuseJobPick?, wait: Double)
     /// `number` is the label of one of the contact's numbers.
     case message(to: String, number: String?, text: String, confirmed: Bool)
+    /// A request typed to Siri, which is quicker than using an app by hand.
+    case siri(String, confirmed: Bool)
 
     static let maximumTextLength = 500
     static let maximumMessageBytes = 2000
     static let maximumSteps = 12
+    static let maximumSiriLength = 120
     static let maximumJobSteps = 60
 
     /// Muse's parameters are untrusted. Reject anything incomplete before touching the phone.
@@ -98,6 +101,15 @@ enum MuseRequest: Equatable, Sendable {
             let name = try typeable(params["name"])
             guard name.count <= 32 else { throw MuseFailure("Use the app's name as shown under its icon.") }
             return .open(name)
+        case "phone.siri":
+            // Song and artist names often have accents, which cannot be typed.
+            let plain = (params["request"] as? String)?.trimmingCharacters(in: .whitespaces).applyingTransform(.stripDiacritics, reverse: false)
+            let request = try typeable(plain)
+            guard !MuseGuard.words(request).isEmpty, request.count <= maximumSiriLength else {
+                throw MuseFailure("Give one short request, \(maximumSiriLength) characters at most.")
+            }
+            try MuseGuard.check(siri: request, confirmed: confirmed)
+            return .siri(request, confirmed: confirmed)
         case "phone.wait":
             guard let seconds = number(params["seconds"]) else { throw MuseFailure("Give a number of seconds.") }
             return .wait(min(10, max(0.1, seconds)))
@@ -260,6 +272,23 @@ enum MuseGuard {
         let parts = words(label), clean = parts.joined(separator: " ")
         guard !parts.isEmpty, parts.count <= 4 else { return false }
         return parts.contains { riskyWords.contains($0) } || riskyPhrases.contains { clean.contains($0) }
+    }
+
+    private static let riskySiriWords = riskyWords.union([
+        "text", "message", "email", "mail", "reply", "tell", "share", "cancel", "clear", "unlock", "disarm", "dial", "phone", "ring",
+    ])
+
+    /// Siri acts at once and has no send button to stop at, so the words themselves are checked.
+    static func check(siri request: String, confirmed: Bool) throws {
+        var parts = words(request)
+        // A title such as "Call Me Maybe" is harmless. Anything added after it may not be.
+        if parts.first == "play" { parts = Array(parts.drop { !["and", "then", "also"].contains($0) }) }
+        let clean = " " + parts.joined(separator: " ") + " "
+        if parts.contains("bank") || blockedNames.contains(where: { clean.contains(" \($0) ") }) || blockedParts.contains(where: { clean.contains($0) }) {
+            throw blockedApp
+        }
+        guard !confirmed, parts.contains(where: { riskySiriWords.contains($0) }) || riskyPhrases.contains(where: { clean.contains($0) }) else { return }
+        throw MuseFailure("needs_confirmation: Siri would do this at once. Repeat with confirmed=true only if the user asked for exactly this or says yes. To text someone, use phone.message.")
     }
 
     /// The text under a tap, with a margin for the button around it.

@@ -28,14 +28,17 @@ struct MuseHome: View {
         var face = MuseFace(step: step, talk: muse.talk.state, isConnected: muse.link.state == .ready, isWorking: muse.isWorking)
         if case .waiting(let reason) = muse.link.state { face.waiting = reason }
         face.caption = muse.talk.caption
+        face.isMuted = muse.talk.isMuted
+        face.isReconnecting = muse.talk.isReconnecting
+        if muse.isPhoneComing { face.note = "Connecting phone control. Keep your iPhone upright." }
         face.isNew = !consent
-        face.problem = step == .running ? muse.talk.problem : problem.isEmpty ? muse.ending : problem
+        face.problem = step == .running && !muse.talk.problem.isEmpty ? muse.talk.problem : problem.isEmpty ? muse.ending : problem
         face.needsMicrophone = step == .running && muse.talk.needsMicrophone
         return face
     }
 
     var body: some View {
-        MuseStage(face: face, meter: muse.talk.sound.meter, act: { act() }, stop: { muse.stop(model) }, interrupt: { muse.talk.interrupt() })
+        MuseStage(face: face, meter: muse.talk.sound.meter, act: { act() }, mute: { muse.setMuted(!muse.talk.isMuted) }, stop: { starting?.cancel(); problem = ""; muse.stop(model) }, interrupt: { muse.talk.interrupt() })
             .overlay(alignment: .topTrailing) { menu.padding(.horizontal, 20).padding(.top, 8) }
             .sheet(item: $sheet) { item in
                 NavigationStack {
@@ -59,7 +62,11 @@ struct MuseHome: View {
                 if phase != .inactive {
                     model.sceneChanged(isBackground: phase == .background, streamingAudio: muse.active)
                 }
-                if phase == .active { handleShortcut() }
+                if phase == .active {
+                    handleShortcut()
+                    // Skydive was left before phone control was ready.
+                    if muse.active, !muse.hasPhone { connectPhone() }
+                }
             }
             .onChange(of: SkydiveLaunch.shared.pending, initial: true) { _, _ in handleShortcut() }
     }
@@ -87,24 +94,40 @@ struct MuseHome: View {
     }
 
     private func handleShortcut() {
-        guard phase == .active, let talking = SkydiveLaunch.shared.consume(), sheet == nil, !asking, step != .starting else { return }
+        guard phase == .active, let talking = SkydiveLaunch.shared.consume() else { return }
+        // Someone calling hands-free cannot close these first. The setup guides stay open.
+        if sheet == .activity || sheet == .settings { sheet = nil }
+        guard sheet == nil, !asking else { return }
+        guard step != .starting else { wantsTalk = wantsTalk || talking; return }
         if step == .running { if talking { muse.setTalking(true) } } else { act(talking: talking) }
     }
 
     private func start() {
         guard starting == nil, !muse.active else { return }
         problem = ""
+        // The call never waits for phone control, which can take many seconds.
+        if wantsTalk { do { try muse.start(model, talking: true) } catch { return explain(error) } }
+        connectPhone()
+    }
+
+    private func connectPhone() {
+        guard starting == nil else { return }
+        problem = ""
+        muse.isPhoneComing = true
         starting = Task {
-            defer { starting = nil }
+            defer { starting = nil; muse.isPhoneComing = false }
             do {
                 await MuseContacts.askOnce()
+                let isOnCall = muse.active
                 try await model.restorePhone()
-                guard !Task.isCancelled, phase == .active else { throw CancellationError() }
-                try muse.start(model)
-                if wantsTalk { muse.setTalking(true) }
+                try Task.checkCancellation()
+                // The call ended, and the session with it, while phone control was connecting.
+                if isOnCall, !muse.active { throw CancellationError() }
+                if !muse.active { try muse.start(model, talking: wantsTalk) }
+                muse.attach(model)
             } catch {
                 if !model.closing && (model.hasSession || model.connecting) { await model.stop() }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
                 explain(error)
             }
         }
@@ -112,7 +135,9 @@ struct MuseHome: View {
 
     private func explain(_ error: any Error) {
         switch error as? GlideReconnectError {
-        case .pairing, .choose: sheet = .phone
+        case .pairing, .choose:
+            // Do not cover a call with the setup guide.
+            if muse.active { problem = "Phone control isn’t connected. Set it up in Settings after this call." } else { sheet = .phone }
         case .tunnel: problem = "Skydive couldn’t start its local VPN. Pause any other VPN and try again."
         case .network: problem = "Check Wi-Fi and Skydive’s Local Network permission, then try again."
         case .portrait: problem = "Hold your iPhone upright and try again."

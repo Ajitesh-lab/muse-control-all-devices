@@ -5,21 +5,25 @@ import Foundation
 /// so it can answer Muse. It does not use the microphone and mixes with other audio.
 @MainActor final class MuseKeepAlive {
     private var player: AVAudioPlayer?
+    private var isOn = false
     private var observers = [any NSObjectProtocol]()
 
+    /// When this throws it stays on, and `check` tries again. Call `stop` to give up.
     func start() throws {
-        try play()
+        isOn = true
         let center = NotificationCenter.default
         for name in [AVAudioSession.interruptionNotification, AVAudioSession.mediaServicesWereResetNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 let kind = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
                 guard kind != AVAudioSession.InterruptionType.began.rawValue else { return }
-                Task { @MainActor in if self?.player != nil { try? self?.play() } }
+                Task { @MainActor in if self?.isOn == true { try? self?.play() } }
             })
         }
+        try play()
     }
 
     func stop() {
+        isOn = false
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         player?.stop(); player = nil
@@ -28,7 +32,7 @@ import Foundation
     }
 
     /// Restarts silence that another app stopped. During a call the call itself keeps the app running.
-    func check() { if !MuseAudioSession.isTalking, let player, !player.isPlaying { try? play() } }
+    func check() { if !MuseAudioSession.isTalking, isOn, player?.isPlaying != true { try? play() } }
 
     private func play() throws {
         try MuseAudioSession.activate()

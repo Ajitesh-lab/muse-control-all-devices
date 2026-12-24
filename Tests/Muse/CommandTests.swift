@@ -28,6 +28,17 @@ expectEqual(parse("phone.key", #"{"key":"cmd+q"}"#), nil, "unknown key")
 expectEqual(parse("phone.swipe", #"{"direction":"down"}"#), .scroll(.down), "scroll")
 expectEqual(parse("phone.swipe", #"{"from_x":1,"from_y":2,"to_x":3}"#), nil, "partial drag")
 expectEqual(parse("phone.open", #"{"name":"Messages"}"#), .open("Messages"), "open")
+expectEqual(parse("phone.siri", #"{"request":" Play Halo by Beyoncé "}"#), .siri("Play Halo by Beyonce", confirmed: false), "Siri, without accents")
+expectEqual(parse("phone.siri", #"{"request":"?"}"#), nil, "Siri needs words")
+expectEqual(parse("phone.siri", "{\"request\":\"" + String(repeating: "x", count: 121) + "\"}"), nil, "Siri gets one short request")
+for request in ["Play Back in Black by AC/DC", "Play Call Me Maybe", "Play Signed, Sealed, Delivered", "Set a timer for 5 minutes", "Pause the music"] {
+    expect((try? MuseGuard.check(siri: request, confirmed: false)) != nil, "Siri may: \(request)")
+}
+for request in ["Call mum", "Text Sam hello", "Unlock the front door", "Turn off my alarms", "Play Halo and then text Sam hello"] {
+    expect((try? MuseGuard.check(siri: request, confirmed: false)) == nil, "Siri needs a yes: \(request)")
+    expect((try? MuseGuard.check(siri: request, confirmed: true)) != nil, "Siri after a yes: \(request)")
+}
+for request in ["Open Wallet", "Open Cash App", "Play Halo and open PayPal"] { expect((try? MuseGuard.check(siri: request, confirmed: true)) == nil, "Siri never: \(request)") }
 expectEqual(parse("phone.wait", #"{"seconds":600}"#), .wait(10), "wait is capped")
 expectEqual(parse("phone.screen", #"{"include_image":false}"#), .screen(image: false), "text only")
 expectEqual(parse("shell.run"), nil, "unknown command")
@@ -108,6 +119,7 @@ do { // Texting
     expectEqual(MuseDraft.check(names: ["Mum"], text: "hi", texts: [at("Mum", 0.4, 0.1), at("hi", 0.15, 0.553)], buttons: []), .wrongText, "no send button")
 }
 expect(MuseCatalog.whenToUse.contains("stay silent") && MuseCatalog.callReminder.contains("need a yes before sending"), "quiet on a call, but still asks before sending")
+expect(MuseCatalog.whenToUse.contains("Okay, on it") && MuseCatalog.callReminder.contains("Never say that you will try"), "says it is on it, not that it will try")
 expect(MuseCatalog.guide.contains(MuseCatalog.whenToUse), "the guide says when to use the iPhone")
 do {
     func allowed(_ x: Double, _ y: Double, _ texts: [MuseText], confirmed: Bool = false) -> Bool {
@@ -134,7 +146,7 @@ expectEqual(space.fraction(CGPoint(x: 600, y: 10)), nil, "outside the screen")
 // Every advertised command is one this phone understands.
 let samples: [String: String] = ["phone.tap": #"{"label":"A"}"#, "phone.type": #"{"text":"a"}"#, "phone.key": #"{"key":"tab"}"#,
     "phone.swipe": #"{"direction":"up"}"#, "phone.open": #"{"name":"Notes"}"#, "phone.wait": #"{"seconds":1}"#,
-    "phone.expect": #"{"text":"a"}"#, "phone.message": #"{"to":"Mum","text":"a"}"#, "phone.run": #"{"steps":"[{\"command\":\"home\"}]"}"#]
+    "phone.expect": #"{"text":"a"}"#, "phone.message": #"{"to":"Mum","text":"a"}"#, "phone.siri": #"{"request":"Play a"}"#, "phone.run": #"{"steps":"[{\"command\":\"home\"}]"}"#]
 for name in MuseCatalog.commands().keys where name != "device.guide" {
     expect(parse(name, samples[name] ?? "{}") != nil, "\(name) is implemented")
 }
@@ -146,6 +158,6 @@ expect(parse("phone.run", list(13)) == nil && parse("phone.run", list(60, ",\"ba
 expectEqual(parse("phone.jobs", #"{"cancel":"all"}"#), .jobs(cancel: .all, wait: 0), "stopping all tasks")
 expectEqual(parse("phone.jobs", #"{"cancel":2,"wait":900}"#), .jobs(cancel: .one(2), wait: 40), "stopping one, and a limit to waiting")
 expect(parse("phone.jobs", #"{"cancel":"banana"}"#) == nil && parse("phone.jobs", #"{"cancel":""}"#) == .jobs(cancel: nil, wait: 0), "a wrong number stops nothing")
-expect(MuseCatalog.guide.utf8.count <= 4096, "Muse accepts the guide")
+expect(MuseCatalog.guide.utf8.count <= 4096, "Muse accepts the guide: \(MuseCatalog.guide.utf8.count) bytes")
 expect(MuseCatalog.whenToUse.contains("carry on with the task") && MuseCatalog.spokeReminder.contains("did not cancel"), "a question does not end a task")
 finish("CommandTests")

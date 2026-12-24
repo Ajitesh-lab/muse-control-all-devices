@@ -73,6 +73,8 @@
     #endif
     /// Several changes arrive together when the sound switches over.
     private static let settleDelay = 0.3
+    /// Siri lets go of the microphone a moment after it starts a call.
+    private static let siriTail = 10.0
     private static let notStarted = "The microphone could not be started. Check it in Settings and try again."
     /// Up to 10 seconds of Muse's voice, kept while the sound is switching over.
     private static let heldLimit = Int(rate) * 2 * 10
@@ -87,9 +89,15 @@
     private var report = MuseSoundReport()
     private var held = Data()
     private var opening = 0, waiting = 0, generation = 0, lastHeard = Date.distantPast
+    private var began = Date.distantPast
 
     /// Headphones need a moment to switch their microphone on. Until then iOS reports none, or refuses to start it.
     func start() async throws(Failure) {
+        began = Date()
+        try await reopen()
+    }
+
+    private func reopen() async throws(Failure) {
         close()
         opening += 1
         let turn = opening
@@ -163,7 +171,7 @@
             // This one cannot go on. A new one may.
             guard let self, turn == self.opening else { return }
             self.resuming = nil
-            do throws(Failure) { try await self.start() } catch { self.onTrouble?(error.message) }
+            do throws(Failure) { try await self.reopen() } catch { self.onTrouble?(error.message) }
         }
     }
 
@@ -212,8 +220,23 @@
             interruptions.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 let kind = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
                 guard kind == nil || kind == AVAudioSession.InterruptionType.began.rawValue else { return }
-                MainActor.assumeIsolated { self?.onTrouble?("A phone call or another app took the microphone.") }
+                MainActor.assumeIsolated { self?.interrupted() }
             })
+        }
+    }
+
+    /// "Hey Siri, hand off to Skydive" starts the call while Siri is still finishing. Take the microphone back then.
+    /// During a real phone call this fails, and says so.
+    private func interrupted() {
+        guard Date().timeIntervalSince(began) < Self.siriTail else {
+            onTrouble?("A phone call or another app took the microphone.")
+            return
+        }
+        let turn = opening
+        Task { [weak self] in
+            // Stopped, or already opened again.
+            guard let self, turn == self.opening else { return }
+            do throws(Failure) { try await self.reopen() } catch { self.onTrouble?(error.message) }
         }
     }
     #endif

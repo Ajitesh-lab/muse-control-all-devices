@@ -1,3 +1,7 @@
+"${applicationName} time" = "${applicationName} time";
+"Hand off to ${applicationName}" = "Hand off to ${applicationName}";
+"Let me talk to ${applicationName}" = "Let me talk to ${applicationName}";
+"Talk to ${applicationName}" = "Talk to ${applicationName}";
 "Start ${applicationName}" = "Start ${applicationName}";
 "Start a session in ${applicationName}" = "Start a session in ${applicationName}";
 "Talk to Muse with ${applicationName}" = "Talk to Muse with ${applicationName}";
